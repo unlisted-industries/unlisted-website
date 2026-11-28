@@ -135,7 +135,7 @@ if (drawer && drawerOverlay) {
       if (response.url.includes('error=')) { location.href = response.url; return; }
       await loadDrawer();
       setDrawer(true);
-      if (['add', 'add_set'].includes(action) && typeof fbq === 'function') fbq('track', 'AddToCart');
+      if (['add', 'add_set', 'upgrade_set'].includes(action) && typeof fbq === 'function') fbq('track', 'AddToCart');
     } catch {
       form.submit();
     } finally {

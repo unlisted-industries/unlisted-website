@@ -57,6 +57,7 @@ body.store-menu-open { overflow: hidden; }
 .cd-upsell-kicker { margin: 0; font-size: 11px; font-weight: 900; letter-spacing: .14em; color: #c8102e; }
 .cd-upsell-form { display: flex; gap: 8px; margin-top: 8px; }
 .cd-upsell-form select { flex: 1; min-height: 38px; border: 1px solid #c9ced6; background: #fff; padding: 0 8px; font: inherit; font-size: 13px; }
+.cd-upsell-deal { color: #c8102e; }
 .cd-add { min-height: 38px; padding: 0 14px; border: 0; background: #0b1830; color: #fff; font-weight: 800; font-size: 12px; letter-spacing: .06em; cursor: pointer; }
 .cd-foot { padding: 16px 20px 18px; border-top: 1px solid #e6e8ec; background: #fff; }
 .cd-total { display: flex; justify-content: space-between; font-size: 15px; font-weight: 800; letter-spacing: .05em; }

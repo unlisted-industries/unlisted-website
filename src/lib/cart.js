@@ -121,3 +121,29 @@ export async function cartProductHandles(db, context) {
   const cart = await getCart(db,cartId(context));
   return [...new Set(cart.items.map(item=>item.handle))];
 }
+
+// Turns a lone COZY hoodie or sweatpants line (quantity 1) into a COZY set with the chosen matching size.
+export async function upgradeToSet(db, context, single, match) {
+  await ensureOffers(db);
+  const id = cartId(context);
+  if (!id) throw new StoreError('Your cart is empty.');
+  const line = await db.prepare(`SELECT p.handle FROM cart_items ci JOIN variants v ON v.id=ci.variant_id
+    JOIN products p ON p.id=v.product_id WHERE ci.cart_id=? AND ci.variant_id=? AND ci.quantity=1`).bind(id,single).first();
+  if (!line || !['cozy-hoodie-grey','cozy-straight-leg-sweats-grey'].includes(line.handle)) {
+    throw new StoreError('This item is no longer in your cart.');
+  }
+  const [hoodie, sweats] = line.handle === 'cozy-hoodie-grey' ? [single, match] : [match, single];
+  try {
+    await statements(db,[
+      ['DELETE FROM cart_items WHERE cart_id=? AND variant_id=? AND quantity=1',id,single],
+      [`INSERT INTO cart_cozy_sets(cart_id,hoodie_id,sweats_id,quantity) VALUES(?,?,?,1)
+        ON CONFLICT(cart_id,hoodie_id,sweats_id) DO UPDATE SET quantity=cart_cozy_sets.quantity+1`,id,hoodie,sweats],
+      ['UPDATE carts SET updated_at=unixepoch(),version=version+1 WHERE id=?',id],
+    ]);
+  } catch (error) {
+    if (/requested set unavailable|CHECK constraint failed|FOREIGN KEY constraint failed/.test(error.message)) {
+      throw new StoreError('That size is unavailable. Choose another size.',409);
+    }
+    throw error;
+  }
+}

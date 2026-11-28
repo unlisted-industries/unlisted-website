@@ -3,7 +3,7 @@
 import { env } from 'cloudflare:workers';
 import { cartId, getCart } from '../lib/cart.js';
 import { available, cozyMatch, getProduct, getSettings } from '../lib/catalog.js';
-import { offerPrice, hoodieHandle } from '../lib/offers.js';
+import { offerPrice, hoodieHandle, setPrice, setUpgrade } from '../lib/offers.js';
 import { cardReady, walletReady } from '../lib/paymob.js';
 import { mediaUrl, money } from '../lib/content.js';
 Astro.response.headers.set('Cache-Control', 'no-store');
@@ -15,6 +15,8 @@ const source = handles.find((h) => Object.hasOwn(cozyMatch, h));
 const match = source && !handles.includes(cozyMatch[source]) ? await getProduct(env.DB, cozyMatch[source]) : null;
 const matchVariants = match?.variants.filter(available) ?? [];
 const matchPrice = matchVariants[0] ? offerPrice(match.handle, matchVariants[0].price) : 0;
+const sourceLine = cart.singles.find((i) => i.handle === source && i.quantity === 1) ?? cart.singles.find((i) => i.handle === source);
+const upgrade = matchVariants[0] ? setUpgrade(sourceLine, matchVariants[0].price) : null;
 const card = Boolean(settings.card_enabled) && cardReady(env);
 const wallet = card && walletReady(env);
 const cod = Boolean(settings.cod_enabled);
@@ -44,17 +46,27 @@ const cod = Boolean(settings.cod_enabled);
       </div>
     </article>)}
     {matchVariants.length > 0 && <aside class="cd-upsell">
-      <p class="cd-upsell-kicker">COMPLETE THE FIT</p>
+      <p class="cd-upsell-kicker">{upgrade ? 'COMPLETE THE FIT · SAVE ' + money(upgrade.save, true) : 'COMPLETE THE FIT'}</p>
       <div class="cd-item">
         <a href={'/products/' + match.handle}>{match.images[0] && <img src={mediaUrl(match.images[0].key)} alt={match.title} width="76" height="100" loading="lazy" />}</a>
         <div>
           <a class="cd-title" href={'/products/' + match.handle}>{match.title}</a>
-          <p class="cd-price">{matchPrice !== matchVariants[0].price && <del>{money(matchVariants[0].price, true)}</del>} <strong>{money(matchPrice, true)}</strong></p>
-          <p class="cd-upsell-note">The matching {match.handle === hoodieHandle ? 'hoodie' : 'sweatpants'} for your set.</p>
-          <form method="post" action="/api/cart" class="cd-upsell-form">
-            <select name="variant" aria-label={'Size for ' + match.title}>{matchVariants.map((v) => <option value={v.id}>{v.title}</option>)}</select>
-            <button name="action" value="add" class="cd-add">+ ADD</button>
-          </form>
+          {upgrade ? <>
+            <p class="cd-price"><del>{money(matchVariants[0].price, true)}</del> <strong class="cd-upsell-deal">{money(upgrade.addPrice, true)}</strong></p>
+            <p class="cd-upsell-note">Add the {match.handle === hoodieHandle ? 'hoodie' : 'sweatpants'} and get the full COZY set for {money(setPrice, true)}.</p>
+            <form method="post" action="/api/cart" class="cd-upsell-form">
+              <input type="hidden" name="single" value={sourceLine.id} />
+              <select name="variant" aria-label={'Size for ' + match.title}>{matchVariants.map((v) => <option value={v.id}>{v.title}</option>)}</select>
+              <button name="action" value="upgrade_set" class="cd-add">+ ADD &amp; SAVE</button>
+            </form>
+          </> : <>
+            <p class="cd-price">{matchPrice !== matchVariants[0].price && <del>{money(matchVariants[0].price, true)}</del>} <strong>{money(matchPrice, true)}</strong></p>
+            <p class="cd-upsell-note">The matching {match.handle === hoodieHandle ? 'hoodie' : 'sweatpants'} for your set.</p>
+            <form method="post" action="/api/cart" class="cd-upsell-form">
+              <select name="variant" aria-label={'Size for ' + match.title}>{matchVariants.map((v) => <option value={v.id}>{v.title}</option>)}</select>
+              <button name="action" value="add" class="cd-add">+ ADD</button>
+            </form>
+          </>}
         </div>
       </div>
     </aside>}
