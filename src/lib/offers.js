@@ -5,7 +5,7 @@ export const saleStartsAt = Date.parse('2026-11-27T00:00:00+02:00');
 export const saleEndsAt = Date.parse('2026-11-29T00:00:00+02:00');
 export const salePrice = 44900;
 export const setRegularPrice = 115000;
-export const setPrice = 89800;
+export const setPrice = 94900;
 
 export function blackFridayActive(now = Date.now()) {
   return now >= saleStartsAt && now < saleEndsAt;
@@ -20,4 +20,12 @@ export function offerDiscountLabel(original, current) {
   const percentage = Math.floor((original - current) * 100 / original);
   if (percentage === 18 || percentage === 19) return '20% OFF';
   return percentage ? percentage + '% OFF' : '';
+}
+
+// Hoodie or sweatpants alone in the cart: price of adding the matching piece as a COZY set.
+export function setUpgrade(single, matchRegularPrice) {
+  if (!single || single.quantity !== 1 || !matchRegularPrice) return null;
+  const addPrice = setPrice - single.price;
+  const save = single.regular_price + matchRegularPrice - setPrice;
+  return addPrice > 0 && save > 0 && addPrice < matchRegularPrice ? { addPrice, save } : null;
 }

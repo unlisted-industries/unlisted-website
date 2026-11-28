@@ -378,11 +378,20 @@ test('storefront search, size chart and COZY matching item follow the supplied t
   assert.doesNotMatch(product, /MODEL: 17[368] CM|id="SizeGuide"|Size chart coming soon/);
   assert.match(product, /COMPLETE THE LOOK/);
   assert.equal((await web('/api/cart', { action: 'add', variant: 's' })).headers.get('Location'), '/cart');
-  assert.match(await (await web('/cart')).text(), /COMPLETE THE LOOK/);
+  const lone = await (await web('/cart')).text();
+  assert.match(lone, /COMPLETE THE FIT · SAVE 201 EGP/);
+  assert.match(lone, /<del>600 EGP<\/del> <strong[^>]*>399 EGP<\/strong>/);
+  assert.match(await (await web('/cart-drawer')).text(), /COMPLETE THE FIT · SAVE 201 EGP[\s\S]*value="upgrade_set"/);
   const upsell = await web('/api/cart', { action: 'add', variant: 'h', return_product: 'cozy-straight-leg-sweats-grey' });
   assert.equal(upsell.headers.get('Location'), sweats);
   assert.doesNotMatch(await (await web('/cart')).text(), /COMPLETE THE LOOK/);
   assert.doesNotMatch(await (await web(sweats)).text(), /COMPLETE THE LOOK/);
+  await web('/api/cart', { action: 'remove', variant: 'h' });
+  assert.equal((await web('/api/cart', { action: 'upgrade_set', single: 's', variant: 'h' })).headers.get('Location'), '/cart');
+  const upgraded = await (await web('/cart')).text();
+  assert.match(upgraded, /COZY FULL SET/);
+  assert.match(upgraded, /store-subtotal-price">(?:<del[^>]*>[^<]*<\/del>)?<strong>LE 949\.00<\/strong>/);
+  assert.doesNotMatch(upgraded, /COMPLETE THE FIT/);
 });
 
 test('delivered orders support private returns, safe exchange stock, and verified refund balances', async () => {

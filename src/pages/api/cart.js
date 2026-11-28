@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers';
-import { addItem, changeSet, updateItem } from '../../lib/cart.js';
+import { addItem, changeSet, updateItem, upgradeToSet } from '../../lib/cart.js';
 import { cozyMatch } from '../../lib/catalog.js';
 import { formData, formError, quantityValue, seeOther, textValue } from '../../lib/http.js';
 
@@ -12,6 +12,10 @@ export async function POST(context) {
       if (action === 'add_set') destination = '/offers#cozy-set';
       await changeSet(env.DB, context, textValue(form, 'hoodie', 100), textValue(form, 'sweats', 100),
         quantityValue(form.get('quantity') ?? '1', action === 'add_set' ? 1 : 0), action === 'add_set');
+      return seeOther('/cart');
+    }
+    if (action === 'upgrade_set') {
+      await upgradeToSet(env.DB, context, textValue(form, 'single', 100), textValue(form, 'variant', 100));
       return seeOther('/cart');
     }
     const id = textValue(form, 'variant', 100);
