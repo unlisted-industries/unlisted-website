@@ -71,7 +71,8 @@ body.store-menu-open { overflow: hidden; }
 .cd-secure { margin: 8px 0 0; text-align: center; font-size: 11px; color: #5a6478; }
 /* Product price: was / now */
 .unl-price-was { color: #8a93a3; font-size: .8em; margin-inline-end: 8px; }
-.unl-price-now { color: #c8102e; font-weight: 700; }
+.unl-price-now { color: #0b1830; font-weight: 700; }
+.unl-price-was ~ .unl-price-now { color: #c8102e; }
 .store-subtotal-price { display: inline-flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 4px 10px; text-align: end; }
 .store-subtotal-price del { color: #8a93a3; font-size: .85em; font-weight: 400; white-space: nowrap; }
 .store-subtotal-price strong { white-space: nowrap; }
