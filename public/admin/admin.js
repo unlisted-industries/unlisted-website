@@ -109,11 +109,21 @@ for (const picker of document.querySelectorAll('[data-report-picker]')) {
 // Orders: select all ready orders and require at least one before opening the Bosta review.
 document.querySelectorAll('[data-bosta-form]').forEach((form) => {
   const boxes = () => [...form.querySelectorAll('input[name="id"]')];
+  const send = form.querySelector('[data-bosta-send]');
+  const update = () => {
+    const count = boxes().filter((box) => box.checked).length;
+    if (!send) return;
+    send.hidden = count === 0;
+    send.textContent = 'Send ' + count + ' to Bosta';
+  };
   form.querySelector('[data-select-all]')?.addEventListener('change', (event) => {
     boxes().forEach((box) => { box.checked = event.target.checked; });
+    update();
   });
+  form.addEventListener('change', update);
   form.addEventListener('submit', (event) => {
-    if (!boxes().some((box) => box.checked)) { event.preventDefault(); alert('Select at least one order.'); }
+    if (!boxes().some((box) => box.checked)) return event.preventDefault();
+    send.disabled = true; send.textContent = 'Sending…';
   });
 });
 

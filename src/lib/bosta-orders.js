@@ -1,5 +1,6 @@
 import { all } from './db.js';
 import { StoreError } from './http.js';
+import { ensureReturns } from './returns.js';
 
 // Send website orders to Bosta as deliveries. Each order is claimed once in
 // order_bosta before calling Bosta, so a double click never books it twice.
@@ -11,6 +12,9 @@ export async function ensureBostaOrders(db) {
     state TEXT NOT NULL CHECK (state IN ('running','booked','review')),
     provider_id TEXT NOT NULL DEFAULT '', tracking TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL DEFAULT (unixepoch()), updated_at INTEGER NOT NULL DEFAULT (unixepoch()))`).run();
+  // Bosta's own tracking status (Created, Picked up, Delivered, ...).
+  try { await db.prepare("ALTER TABLE order_bosta ADD COLUMN status TEXT NOT NULL DEFAULT ''").run(); }
+  catch (error) { if (!/duplicate column/i.test(String(error?.message))) throw error; }
   ready.add(db);
 }
 
@@ -76,6 +80,7 @@ export const codAmount = (o) => o.method === 'cod' && o.payment_status === 'unpa
 const phone = (v) => { const d = String(v).replace(/\D/g, ''); return d.startsWith('20') && d.length === 12 ? '0' + d.slice(2) : d; };
 
 export function deliveryPayload(env, o, city, districtId) {
+  const area = districtId ? { districtId } : { districtName: o.city };
   const [first, ...rest] = o.name.trim().split(/\s+/);
   return {
     type: 10,
@@ -84,7 +89,7 @@ export function deliveryPayload(env, o, city, districtId) {
     cod: codAmount(o),
     specs: { packageType: 'Parcel', size: 'MEDIUM', packageDetails: { itemsCount: Math.max(1, o.items), description: 'UNLISTED order #' + (o.number ?? '') } },
     receiver: { firstName: first, lastName: rest.join(' ') || first, phone: phone(o.phone), email: o.email },
-    dropOffAddress: { firstLine: o.address, city: city.name, districtId },
+    dropOffAddress: { firstLine: o.address, city: city.name, ...area },
     allowToOpenPackage: false,
     notes: 'UNLISTED order #' + (o.number ?? o.id),
   };
@@ -101,10 +106,10 @@ export async function sendOrdersToBosta(env, form) {
   for (const o of orders) {
     const label = '#' + (o.number ?? o.id.slice(0, 8));
     if (!canSend(o)) { failed.push(label + ': already sent or not ready'); continue; }
-    const districtId = String(form.get('zone_' + o.id) ?? '').slice(0, 100);
-    let city;
-    try { city = (await areas(o)).city; } catch (e) { failed.push(label + ': ' + e.message); continue; }
-    if (!city || !districtId) { failed.push(label + ': choose the Bosta area'); continue; }
+    let city, districtId = String(form.get('zone_' + o.id) ?? '').slice(0, 100);
+    try { const found = await areas(o); city = found.city; districtId ||= found.match ?? ''; }
+    catch (e) { failed.push(label + ': ' + e.message); continue; }
+    if (!city) { failed.push(label + ': Bosta does not know “' + o.shipping_label + '”'); continue; }
     const claim = await db.prepare(`INSERT INTO order_bosta (order_id, state) VALUES (?, 'running')
       ON CONFLICT (order_id) DO NOTHING RETURNING order_id`).bind(o.id).first();
     if (!claim) { failed.push(label + ': already sent'); continue; }
@@ -120,13 +125,14 @@ export async function sendOrdersToBosta(env, form) {
       if ((r.status >= 400 && r.status < 500) || data.success === false) {
         // Bosta refused it, so nothing was created: release the claim so it can be fixed and resent.
         await db.prepare('DELETE FROM order_bosta WHERE order_id = ?').bind(o.id).run();
-        failed.push(label + ': ' + String(data?.message || data?.error?.message || data?.error || 'HTTP ' + r.status).slice(0, 200));
+        failed.push(label + ': ' + String(data?.message || data?.error?.message || data?.error || 'HTTP ' + r.status).slice(0, 160) + (districtId ? '' : ' (choose the area: /admin/bosta?id=' + o.id + ')'));
         continue;
       }
       const body = data.data, tracking = String(body?.trackingNumber || body?._id || '');
       if (!r.ok || data.success !== true || !tracking) throw new Error('unconfirmed');
       await db.batch([
-        db.prepare("UPDATE order_bosta SET state='booked', provider_id=?, tracking=?, updated_at=unixepoch() WHERE order_id=?").bind(String(body._id || ''), tracking, o.id),
+        db.prepare("UPDATE order_bosta SET state='booked', provider_id=?, tracking=?, status=?, updated_at=unixepoch() WHERE order_id=?")
+          .bind(String(body._id || ''), tracking, String(body.state?.value || 'Created').slice(0, 80), o.id),
         db.prepare("UPDATE orders SET status='shipped', tracking=?, updated_at=unixepoch() WHERE id=? AND status IN ('new','confirmed')").bind(tracking, o.id),
       ]);
       booked.push(label);
@@ -155,4 +161,38 @@ export async function bostaDelivery(env, tracking) {
       address: [a.firstLine, name(a.district) || a.districtName, name(a.zone), name(a.city)].filter(Boolean).join(' · '),
     };
   } catch { return { error: 'Bosta did not answer.' }; }
+}
+
+export async function bostaStatuses(db, ids) {
+  await ensureBostaOrders(db);
+  const valid = ids.filter((id) => /^[0-9a-f]{32}$/.test(id));
+  if (!valid.length) return {};
+  const rows = await all(db.prepare(`SELECT order_id, status FROM order_bosta WHERE state='booked' AND order_id IN (${valid.map(() => '?').join(',')})`).bind(...valid));
+  return Object.fromEntries(rows.map((r) => [r.order_id, r.status || 'Created']));
+}
+
+// Save Bosta's status; a delivered parcel marks the order delivered.
+export async function saveBostaStatus(db, orderId, status) {
+  if (!status) return;
+  await db.prepare("UPDATE order_bosta SET status=?, updated_at=unixepoch() WHERE order_id=?").bind(status.slice(0, 80), orderId).run();
+  if (/deliver/i.test(status) && !/return|fail|out for|not|attempt/i.test(status)) {
+    await ensureReturns(db);
+    await db.batch([
+      db.prepare("UPDATE orders SET status='delivered', updated_at=unixepoch() WHERE id=? AND status='shipped'").bind(orderId),
+      db.prepare(`INSERT INTO order_deliveries (order_id, delivered_at) SELECT id, updated_at FROM orders
+        WHERE id=? AND status='delivered' ON CONFLICT (order_id) DO NOTHING`).bind(orderId),
+    ]);
+  }
+}
+
+// Every 15 minutes: refresh Bosta status for parcels still on the way.
+export async function syncBostaOrders(env) {
+  if (!bostaReady(env)) return;
+  await ensureBostaOrders(env.DB);
+  const rows = await all(env.DB.prepare(`SELECT b.order_id, b.tracking FROM order_bosta b JOIN orders o ON o.id=b.order_id
+    WHERE b.state='booked' AND o.status='shipped' ORDER BY b.updated_at LIMIT 20`));
+  for (const row of rows) {
+    const d = await bostaDelivery(env, row.tracking);
+    if (d && !d.error) await saveBostaStatus(env.DB, row.order_id, d.state);
+  }
 }

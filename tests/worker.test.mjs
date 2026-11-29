@@ -1276,23 +1276,24 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
     ids.push((await web('/api/checkout', input)).headers.get('Location').split('/').at(-1));
   }
   const list = await (await admin('/admin/orders')).text();
-  assert.match(list, /Send selected to Bosta/);
+  assert.match(list, /data-bosta-send hidden/);
   assert.match(list, new RegExp('name="id" value="' + ids[0] + '"'));
   const review = await (await admin('/admin/bosta?id=' + ids[0] + '&id=' + ids[1])).text();
   assert.match(review, /<option value="fixture-district"/);
   assert.match(review, /Send 2 orders to Bosta/);
   const before = providerBookings.length;
-  const sent = await admin('/admin/bosta-action', [['id', ids[0]], ['zone_' + ids[0], 'fixture-district'], ['id', ids[1]], ['zone_' + ids[1], 'fixture-district']]);
+  const sent = await admin('/admin/bosta-action', [['id', ids[0]], ['id', ids[1]]]);
   assert.match(sent.headers.get('Location'), /bosta=/);
   assert.doesNotMatch(sent.headers.get('Location'), /error=/);
   assert.equal(providerBookings.length, before + 2);
   const booking = providerBookings.at(-1);
   assert.equal(booking.type, 10); assert.equal(booking.cod, 680); assert.equal(booking.receiver.phone, '01000000000');
-  assert.equal(booking.dropOffAddress.districtId, 'fixture-district');
+  assert.equal(booking.dropOffAddress.districtName, 'Test city');
+  assert.match(await (await admin('/admin/orders')).text(), /Bosta · Pickup requested/);
   const order = await db.prepare('SELECT status, tracking FROM orders WHERE id=?').bind(ids[0]).first();
   assert.equal(order.status, 'shipped'); assert.match(order.tracking, /^fixture-track-/);
   const detail = await (await admin('/admin/orders?order=' + ids[0])).text();
-  assert.match(detail, /Bosta type<\/dt><dd>SEND/); assert.match(detail, /Nasr City · Cairo/);
+  assert.match(detail, /Bosta type<\/dt><dd>SEND/); assert.match(detail, /Bosta · Pickup requested/); assert.match(detail, /Nasr City · Cairo/);
   await admin('/admin/bosta-action', [['id', ids[0]], ['zone_' + ids[0], 'fixture-district']]);
   assert.equal(providerBookings.length, before + 2);
 });
