@@ -13,8 +13,10 @@ export async function ensureBostaOrders(db) {
     provider_id TEXT NOT NULL DEFAULT '', tracking TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL DEFAULT (unixepoch()), updated_at INTEGER NOT NULL DEFAULT (unixepoch()))`).run();
   // Bosta's own tracking status (Created, Picked up, Delivered, ...).
-  try { await db.prepare("ALTER TABLE order_bosta ADD COLUMN status TEXT NOT NULL DEFAULT ''").run(); }
-  catch (error) { if (!/duplicate column/i.test(String(error?.message))) throw error; }
+  for (const column of ["status TEXT NOT NULL DEFAULT ''", "raw TEXT NOT NULL DEFAULT ''"]) {
+    try { await db.prepare('ALTER TABLE order_bosta ADD COLUMN ' + column).run(); }
+    catch (error) { if (!/duplicate column/i.test(String(error?.message))) throw error; }
+  }
   ready.add(db);
 }
 
@@ -152,12 +154,14 @@ export async function bostaDelivery(env, tracking) {
       { headers: { Authorization: env.BOSTA_API_KEY }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) return { error: 'Bosta did not answer (HTTP ' + r.status + ').' };
     const d = (await r.json())?.data ?? {};
+    const raw = JSON.stringify(d).slice(0, 20000);
     const name = (v) => typeof v === 'string' ? v : v?.name ?? v?.nameAr ?? '';
     const a = d.dropOffAddress ?? {};
     return {
       type: name(d.type) || d.type?.value || String(d.type?.code ?? ''),
       state: d.state?.value ?? name(d.state),
       cod: d.cod ?? 0,
+      raw,
       address: [a.firstLine, name(a.district) || a.districtName, name(a.zone), name(a.city)].filter(Boolean).join(' · '),
     };
   } catch { return { error: 'Bosta did not answer.' }; }
@@ -193,6 +197,9 @@ export async function syncBostaOrders(env) {
     WHERE b.state='booked' AND o.status='shipped' ORDER BY b.updated_at LIMIT 20`));
   for (const row of rows) {
     const d = await bostaDelivery(env, row.tracking);
-    if (d && !d.error) await saveBostaStatus(env.DB, row.order_id, d.state);
+    if (d && !d.error) {
+      await env.DB.prepare('UPDATE order_bosta SET raw=? WHERE order_id=?').bind(d.raw, row.order_id).run();
+      await saveBostaStatus(env.DB, row.order_id, d.state);
+    }
   }
 }
