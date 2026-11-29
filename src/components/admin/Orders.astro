@@ -12,7 +12,7 @@ import Fields from './Fields.astro';
 import Pagination from './Pagination.astro';
 import HistoricalOrder from './HistoricalOrder.astro';
 import { returningCustomers } from '../../lib/returning-customers.js';
-import { bostaDelivery } from '../../lib/bosta-orders.js';
+import { bostaDelivery, bostaStatuses, saveBostaStatus } from '../../lib/bosta-orders.js';
 import { unifiedOrders, unifiedCustomers, historicalOrder, orderHref, orderReference } from '../../lib/order-history.js';
 const { section } = Astro.props;
 const offset = queryOffset(Astro.url);
@@ -36,6 +36,7 @@ const list = order || customerEmail || history ? [] : await queries[section]();
 const chosenMethod = order ? await env.DB.prepare('SELECT method FROM order_payment_choices WHERE order_id=?').bind(order.id).first('method') ?? order.payment_method : '';
 const lines = order ? await orderLines(env.DB, order.id) : [];
 const bosta = order?.tracking ? await bostaDelivery(env, order.tracking) : null;
+if (order && bosta?.state) await saveBostaStatus(env.DB, order.id, bosta.state);
 const sets = order ? await orderSets(env.DB,order.id) : [];
 const payments = order ? await all(env.DB.prepare('SELECT * FROM payment_events WHERE order_id = ? ORDER BY created_at').bind(order.id)) : [];
 const returns = order ? (await customerReturns(env.DB, order)).requests : [];
@@ -51,6 +52,9 @@ const loyalty = section === 'customers' && !customerEmail && !q && !offset ? awa
 const pct = (v) => Math.round(v * 1000) / 10 + '%';
 const selectable = section === 'orders' && !customerEmail && list.some((row) => !row.historical && ['new', 'confirmed'].includes(row.status));
 const bostaSent = section === 'orders' ? Astro.url.searchParams.get('bosta')?.slice(0, 300) : null;
+const shownOrders = (customerEmail ? customerOrders : list).slice(0, 25);
+const bostaStatus = section === 'orders' ? await bostaStatuses(env.DB, shownOrders.filter((row) => !row.historical).map((row) => row.id)) : {};
+const statusLabel = (row) => bostaStatus[row.id] ? 'Bosta · ' + bostaStatus[row.id] : row.status;
 const label = { orders: 'Orders', customers: 'Customers', inbox: 'Inbox' }[section];
 const actions = order ? [
   ['confirm', 'Confirm order', order.status === 'new' && (order.payment_method === 'cod' || order.payment_status === 'paid')],
@@ -89,7 +93,7 @@ const actions = order ? [
       <h2>Customer and delivery</h2>
       <dl class="admin-kv">
         <div><dt>Placed</dt><dd>{displayDate(order.created_at)}</dd></div>
-        <div><dt>Status</dt><dd><span class="pill">{order.status}</span></dd></div>
+        <div><dt>Status</dt><dd><span class="pill">{bosta?.state ? 'Bosta · ' + bosta.state : order.status}</span></dd></div>
         <div><dt>Payment</dt><dd>{chosenMethod.toUpperCase()} · {order.payment_status}</dd></div>
         <div><dt>Name</dt><dd>{order.name}</dd></div>
         <div><dt>Email</dt><dd><a href={'/admin/customers?customer=' + encodeURIComponent(order.email)}>{order.email}</a></dd></div>
@@ -98,7 +102,6 @@ const actions = order ? [
         {order.tracking && <div><dt>Tracking</dt><dd>{order.tracking}</dd></div>}
         {bosta && (bosta.error ? <div><dt>Bosta</dt><dd>{bosta.error}</dd></div> : <>
           <div><dt>Bosta type</dt><dd>{bosta.type}</dd></div>
-          <div><dt>Bosta status</dt><dd>{bosta.state}</dd></div>
           <div><dt>Bosta address</dt><dd>{bosta.address}</dd></div>
           <div><dt>Bosta collects</dt><dd>{bosta.cod} EGP</dd></div>
         </>)}
@@ -167,15 +170,15 @@ const actions = order ? [
     <button class="button">Search</button>
   </form>}
   {bostaSent && <p class="store-notice" role="status">Sent to Bosta: {bostaSent}</p>}
-  {section === 'orders' || customerEmail ? <form method="get" action="/admin/bosta" data-bosta-form>
+  {section === 'orders' || customerEmail ? <form method="post" action="/admin/bosta-action" data-bosta-form>
     {selectable && <div class="bosta-bar"><label class="check"><input type="checkbox" data-select-all aria-label="Select all orders ready to ship" /> Select all</label>
-      <button class="button primary" data-bosta-send>Send selected to Bosta</button></div>}
+      <button class="button primary" data-bosta-send hidden>Send to Bosta</button></div>}
     <div class="table-wrap"><table>
     <thead><tr>{selectable && <th class="select-col"><span class="visually-hidden">Select</span></th>}<th>Order</th><th>Customer</th><th>Order status</th><th>Payment</th><th>Total</th></tr></thead>
     <tbody>{(customerEmail ? customerOrders : list).slice(0, 25).map((row) => <tr>
       {selectable && <td class="select-col">{!row.historical && ['new', 'confirmed'].includes(row.status) && <input type="checkbox" name="id" value={row.id} aria-label={'Select order ' + orderReference(row)} />}</td>}
       <td><a href={orderHref(row,true)}>{orderReference(row)}</a><br /><small>{displayDate(row.created_at)}</small></td>
-      <td>{row.name}<br /><small>{row.email}</small></td><td><span class="pill">{row.status}</span></td>
+      <td>{row.name}<br /><small>{row.email}</small></td><td><span class="pill">{statusLabel(row)}</span></td>
       <td>{row.payment_method.toUpperCase()} · {row.payment_status}</td><td>{row.currency === 'EGP' ? money(row.total,true) : (row.total/100).toFixed(2) + ' ' + row.currency}</td>
     </tr>)}</tbody>
   </table></div></form> : <div class="table-wrap"><table>
