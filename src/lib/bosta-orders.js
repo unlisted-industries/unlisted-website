@@ -28,7 +28,7 @@ const norm = (v) => String(v || '').toLowerCase().normalize('NFKD').replace(/[ً
 const listOf = (d) => [d?.data?.list, d?.data?.cities, d?.data?.districts, d?.data, d].find(Array.isArray) ?? [];
 const names = (x) => [x?.name, x?.nameAr, x?.districtName, x?.districtOtherName, x?.zoneName, x?.code, x?.alias].filter(Boolean).map(norm);
 // Store governorates that Bosta files under another city.
-const cityAliases = { '6thofoctober': 'giza', 'sheikhzayed': 'giza', 'القاهره': 'cairo', 'الجيزه': 'giza', 'اسكندريه': 'alexandria', 'الاسكندريه': 'alexandria' };
+const cityAliases = { '6thofoctober': 'giza', 'sheikhzayed': 'giza', 'قاهره': 'cairo', 'جيزه': 'giza', 'اسكندريه': 'alexandria' };
 const districtAliases = { masrgedida: 'heliopolis', misrgadida: 'heliopolis', مصرالجديده: 'heliopolis', maadigedida: 'newmaadi', maadigadida: 'newmaadi' };
 
 async function bostaGet(env, path) {
@@ -37,10 +37,11 @@ async function bostaGet(env, path) {
   return r.json();
 }
 
+// Exact name matches only. A loose guess books the parcel to the wrong area, which is
+// worse than leaving the area for Bosta to resolve from the customer's own words.
 const pick = (list, wanted) => {
   const keys = wanted.map(norm).filter(Boolean).flatMap((k) => [k, cityAliases[k], districtAliases[k]].filter(Boolean));
-  return list.find((x) => x.keys.some((k) => keys.includes(k)))
-    ?? list.find((x) => x.keys.some((k) => k.length > 3 && keys.some((w) => w.length > 3 && (k.includes(w) || w.includes(k)))));
+  return list.find((x) => x.keys.some((k) => keys.includes(k)));
 };
 
 // One lookup session per request: cities once, districts once per city.
@@ -54,12 +55,13 @@ export function bostaLookup(env) {
     if (!districts.has(city.id)) {
       const raw = listOf(await bostaGet(env, '/cities/' + encodeURIComponent(city.id) + '/districts'));
       districts.set(city.id, raw.flatMap((d) => Array.isArray(d.districts)
-        ? d.districts.map((x) => ({ id: x.districtId || x._id || x.id, label: (x.districtName || x.name) + (d.zoneName && d.zoneName !== (x.districtName || x.name) ? ' — ' + d.zoneName : ''), keys: [...names(x), norm(d.zoneName)] }))
+        ? d.districts.map((x) => ({ id: x.districtId || x._id || x.id, label: (x.districtName || x.name) + (d.zoneName && d.zoneName !== (x.districtName || x.name) ? ' — ' + d.zoneName : ''), keys: names(x) }))
         : [{ id: d.districtId || d._id || d.id, label: d.districtName || d.name, keys: names(d) }])
         .filter((x) => x.id && x.label).sort((a, b) => a.label.localeCompare(b.label)));
     }
     const options = districts.get(city.id);
-    const match = pick(options, [order.city, order.shipping_label, ...String(order.address).split(/[,،]/)]);
+    // The customer's area field only; a city-level word (Cairo, Giza) is not an area.
+    const match = cityAliases[norm(order.city)] || norm(order.city) === norm(city.name) ? null : pick(options, [order.city]);
     return { city, options, match: match?.id ?? null };
   };
 }
@@ -81,7 +83,7 @@ export const codAmount = (o) => o.method === 'cod' && o.payment_status === 'unpa
 
 const phone = (v) => { const d = String(v).replace(/\D/g, ''); return d.startsWith('20') && d.length === 12 ? '0' + d.slice(2) : d; };
 
-export function deliveryPayload(env, o, city, districtId) {
+export function deliveryPayload(env, o, city, districtId, webhookUrl = '') {
   const area = districtId ? { districtId } : { districtName: o.city };
   const [first, ...rest] = o.name.trim().split(/\s+/);
   return {
@@ -93,17 +95,19 @@ export function deliveryPayload(env, o, city, districtId) {
     receiver: { firstName: first, lastName: rest.join(' ') || first, phone: phone(o.phone), email: o.email },
     dropOffAddress: { firstLine: o.address, city: city.name, ...area },
     allowToOpenPackage: false,
+    ...(webhookUrl ? { webhookUrl } : {}),
     notes: 'UNLISTED order #' + (o.number ?? o.id),
   };
 }
 
 // Returns { booked: [numbers], failed: ['#n: reason'] }.
-export async function sendOrdersToBosta(env, form) {
+export async function sendOrdersToBosta(env, form, origin = '') {
   if (!bostaReady(env)) throw new StoreError('Bosta is not connected. Add BOSTA_API_KEY in Cloudflare.');
   const db = env.DB;
   const orders = await ordersForBosta(db, form.getAll('id').map(String));
   if (!orders.length) throw new StoreError('Select at least one order.');
   const areas = bostaLookup(env);
+  const hook = origin.startsWith('https://') ? origin + '/api/bosta-webhook?key=' + await webhookKey(env) : '';
   const booked = [], failed = [];
   for (const o of orders) {
     const label = '#' + (o.number ?? o.id.slice(0, 8));
@@ -116,14 +120,18 @@ export async function sendOrdersToBosta(env, form) {
       ON CONFLICT (order_id) DO NOTHING RETURNING order_id`).bind(o.id).first();
     if (!claim) { failed.push(label + ': already sent'); continue; }
     try {
-      let r;
-      try {
-        r = await fetch('https://app.bosta.co/api/v2/deliveries?apiVersion=1', {
-          method: 'POST', headers: { Authorization: env.BOSTA_API_KEY, 'Content-Type': 'application/json' },
-          body: JSON.stringify(deliveryPayload(env, o, city, districtId)), signal: AbortSignal.timeout(15000),
-        });
-      } catch { throw new Error('no answer'); }
-      const data = await r.json().catch(() => ({}));
+      const book = async (url) => {
+        try {
+          const r = await fetch('https://app.bosta.co/api/v2/deliveries?apiVersion=1', {
+            method: 'POST', headers: { Authorization: env.BOSTA_API_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify(deliveryPayload(env, o, city, districtId, url)), signal: AbortSignal.timeout(15000),
+          });
+          return [r, await r.json().catch(() => ({}))];
+        } catch { throw new Error('no answer'); }
+      };
+      let [r, data] = await book(hook);
+      // If Bosta refuses only the status-update address, book without it (the 15-minute sync still tracks it).
+      if (hook && r.status >= 400 && r.status < 500 && /webhook/i.test(JSON.stringify(data))) [r, data] = await book('');
       if ((r.status >= 400 && r.status < 500) || data.success === false) {
         // Bosta refused it, so nothing was created: release the claim so it can be fixed and resent.
         await db.prepare('DELETE FROM order_bosta WHERE order_id = ?').bind(o.id).run();
@@ -134,7 +142,7 @@ export async function sendOrdersToBosta(env, form) {
       if (!r.ok || data.success !== true || !tracking) throw new Error('unconfirmed');
       await db.batch([
         db.prepare("UPDATE order_bosta SET state='booked', provider_id=?, tracking=?, status=?, updated_at=unixepoch() WHERE order_id=?")
-          .bind(String(body._id || ''), tracking, String(body.state?.value || 'Created').slice(0, 80), o.id),
+          .bind(String(body._id || ''), tracking, stateLabels[Number(body.state?.code)] ?? 'New', o.id),
         db.prepare("UPDATE orders SET status='shipped', tracking=?, updated_at=unixepoch() WHERE id=? AND status IN ('new','confirmed')").bind(tracking, o.id),
       ]);
       booked.push(label);
@@ -146,7 +154,40 @@ export async function sendOrdersToBosta(env, form) {
   return { booked, failed };
 }
 
-// What Bosta has on file for a booked order, for checking type, address and cash.
+// Bosta's dashboard wording for its state codes.
+const stateLabels = {
+  10: 'New', 11: 'New', 20: 'New', 21: 'Picked up', 22: 'Picked up', 23: 'Picked up', 24: 'In transit', 25: 'In transit',
+  30: 'In transit', 40: 'Out for delivery', 41: 'Out for delivery', 45: 'Delivered', 46: 'Returned to you', 47: 'Exception',
+  48: 'Cancelled', 49: 'Cancelled', 60: 'Returned to stock', 100: 'Lost', 101: 'Damaged', 102: 'Investigation',
+  103: 'Awaiting your action', 104: 'Archived', 105: 'On hold',
+};
+const confirmLabels = { confirmed: 'Confirmed', pending: 'No response', cancelled: 'Cancelled by customer', rescheduled: 'Rescheduled' };
+const title = (v) => String(v || '').replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+
+// The fields the owner needs, read from Bosta's delivery record.
+export function bostaSummary(d) {
+  if (!d || typeof d !== 'object') return null;
+  const code = Number(d.state?.code);
+  const delivered = code === 45;
+  const done = (d.timeline ?? []).filter((t) => t.done).at(-1)?.value;
+  const status = stateLabels[code] ?? (done ? title(done) : d.state?.value ?? 'New');
+  const confirm = d.confirmationStatus?.value ?? d.whatsAppLastMileActions?.orderStatus ?? '';
+  const name = (v) => typeof v === 'string' ? v : v?.name ?? v?.nameAr ?? '';
+  const a = d.dropOffAddress ?? {};
+  const cashOut = d.wallet?.cashCycle;
+  return {
+    status, delivered, code,
+    whatsapp: confirm ? (confirmLabels[confirm] ?? title(confirm)) : '',
+    attempts: (d.attemptsCount ?? d.numberOfAttempts ?? 0) + '/3',
+    payment: !d.cod ? 'No cash to collect' : delivered ? (cashOut ? 'Paid out to you' : 'Collected by Bosta') : [46, 48, 49].includes(code) ? 'Not collected' : 'In progress',
+    cod: d.cod ?? 0,
+    city: name(a.city), districtId: a.district?._id ?? '',
+    type: name(d.type) || d.type?.value || '',
+    address: [a.firstLine, name(a.district) || a.districtName, name(a.zone), name(a.city)].filter(Boolean).join(' · '),
+  };
+}
+
+// Bosta's current record for a booked order.
 export async function bostaDelivery(env, tracking) {
   if (!bostaReady(env) || !/^[\w-]{4,40}$/.test(tracking ?? '')) return null;
   try {
@@ -154,52 +195,143 @@ export async function bostaDelivery(env, tracking) {
       { headers: { Authorization: env.BOSTA_API_KEY }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) return { error: 'Bosta did not answer (HTTP ' + r.status + ').' };
     const d = (await r.json())?.data ?? {};
-    const raw = JSON.stringify(d).slice(0, 20000);
-    const name = (v) => typeof v === 'string' ? v : v?.name ?? v?.nameAr ?? '';
-    const a = d.dropOffAddress ?? {};
-    return {
-      type: name(d.type) || d.type?.value || String(d.type?.code ?? ''),
-      state: d.state?.value ?? name(d.state),
-      cod: d.cod ?? 0,
-      raw,
-      address: [a.firstLine, name(a.district) || a.districtName, name(a.zone), name(a.city)].filter(Boolean).join(' · '),
-    };
+    return { ...bostaSummary(d), raw: JSON.stringify(d).slice(0, 20000) };
   } catch { return { error: 'Bosta did not answer.' }; }
 }
 
+// Latest Bosta summary per order, from the last saved record.
 export async function bostaStatuses(db, ids) {
   await ensureBostaOrders(db);
   const valid = ids.filter((id) => /^[0-9a-f]{32}$/.test(id));
   if (!valid.length) return {};
-  const rows = await all(db.prepare(`SELECT order_id, status FROM order_bosta WHERE state='booked' AND order_id IN (${valid.map(() => '?').join(',')})`).bind(...valid));
-  return Object.fromEntries(rows.map((r) => [r.order_id, r.status || 'Created']));
+  const rows = await all(db.prepare(`SELECT order_id, status, raw FROM order_bosta WHERE state='booked' AND order_id IN (${valid.map(() => '?').join(',')})`).bind(...valid));
+  return Object.fromEntries(rows.map((r) => {
+    let d = null; try { d = JSON.parse(r.raw || 'null'); } catch {}
+    return [r.order_id, bostaSummary(d) ?? { status: r.status || 'New', whatsapp: '', payment: 'In progress', attempts: '0/3' }];
+  }));
 }
 
-// Save Bosta's status; a delivered parcel marks the order delivered.
-export async function saveBostaStatus(db, orderId, status) {
-  if (!status) return;
-  await db.prepare("UPDATE order_bosta SET status=?, updated_at=unixepoch() WHERE order_id=?").bind(status.slice(0, 80), orderId).run();
-  if (/deliver/i.test(status) && !/return|fail|out for|not|attempt/i.test(status)) {
+// Save Bosta's record. Delivered by Bosta = order delivered and the cash collected.
+export async function saveBostaRecord(db, orderId, d) {
+  if (!d || d.error || !d.status) return;
+  await db.prepare('UPDATE order_bosta SET status=?, raw=?, updated_at=unixepoch() WHERE order_id=?').bind(d.status, d.raw ?? '', orderId).run();
+  if (d.delivered) {
     await ensureReturns(db);
     await db.batch([
-      db.prepare("UPDATE orders SET status='delivered', updated_at=unixepoch() WHERE id=? AND status='shipped'").bind(orderId),
+      db.prepare("UPDATE orders SET status='delivered', updated_at=unixepoch() WHERE id=? AND status IN ('new','confirmed','shipped')").bind(orderId),
       db.prepare(`INSERT INTO order_deliveries (order_id, delivered_at) SELECT id, updated_at FROM orders
         WHERE id=? AND status='delivered' ON CONFLICT (order_id) DO NOTHING`).bind(orderId),
+      db.prepare(`UPDATE orders SET payment_status='paid', updated_at=unixepoch() WHERE id=? AND payment_status='unpaid'
+        AND coalesce((SELECT method FROM order_payment_choices WHERE order_id=orders.id), payment_method)='cod'`).bind(orderId),
     ]);
   }
 }
 
-// Every 15 minutes: refresh Bosta status for parcels still on the way.
+export async function refreshBostaOrder(env, orderId) {
+  const row = await env.DB.prepare("SELECT tracking FROM order_bosta WHERE order_id=? AND state='booked'").bind(orderId).first();
+  if (!row) return null;
+  const d = await bostaDelivery(env, row.tracking);
+  await saveBostaRecord(env.DB, orderId, d);
+  return d;
+}
+
+// Every 15 minutes: refresh every parcel Bosta has not finished with.
 export async function syncBostaOrders(env) {
   if (!bostaReady(env)) return;
   await ensureBostaOrders(env.DB);
-  const rows = await all(env.DB.prepare(`SELECT b.order_id, b.tracking FROM order_bosta b JOIN orders o ON o.id=b.order_id
-    WHERE b.state='booked' AND o.status='shipped' ORDER BY b.updated_at LIMIT 20`));
-  for (const row of rows) {
-    const d = await bostaDelivery(env, row.tracking);
-    if (d && !d.error) {
-      await env.DB.prepare('UPDATE order_bosta SET raw=? WHERE order_id=?').bind(d.raw, row.order_id).run();
-      await saveBostaStatus(env.DB, row.order_id, d.state);
-    }
+  const rows = await all(env.DB.prepare(`SELECT b.order_id FROM order_bosta b JOIN orders o ON o.id=b.order_id
+    WHERE b.state='booked' AND (o.status='shipped' OR (o.status='delivered' AND o.updated_at > unixepoch()-30*86400))
+    ORDER BY b.updated_at LIMIT 15`));
+  for (const row of rows) await refreshBostaOrder(env, row.order_id);
+  await applyQueuedAreaFixes(env);
+  await cacheBostaAreas(env).catch(() => {});
+}
+
+// Bosta calls this on every status change; we re-read the record from Bosta itself.
+export async function webhookKey(env) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('bosta-webhook:' + env.BOSTA_API_KEY));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
+}
+
+// Bosta's own area list, kept in the database so areas can be checked without calling Bosta.
+export async function cacheBostaAreas(env, force = false) {
+  if (!bostaReady(env)) return;
+  const db = env.DB;
+  await db.prepare(`CREATE TABLE IF NOT EXISTS bosta_areas (district_id TEXT PRIMARY KEY, city_id TEXT NOT NULL, city TEXT NOT NULL,
+    zone TEXT NOT NULL DEFAULT '', zone_ar TEXT NOT NULL DEFAULT '', district TEXT NOT NULL, district_ar TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch()))`).run();
+  const fresh = await db.prepare('SELECT max(updated_at) AS t FROM bosta_areas').first('t');
+  if (!force && fresh && fresh > Date.now() / 1000 - 7 * 86400) return;
+  // Only the cities the store delivers to, to keep the scheduled job small.
+  const rates = await all(db.prepare('SELECT code, label FROM shipping_rates WHERE active=1'));
+  const wanted = new Set(rates.flatMap((r) => [norm(r.label), norm(r.code)]).flatMap((k) => [k, cityAliases[k]]).filter(Boolean));
+  const cities = listOf(await bostaGet(env, '/cities')).filter((c) => names(c).some((k) => wanted.has(k))).slice(0, 12);
+  for (const c of cities) {
+    const cityId = c._id || c.id;
+    let raw = [];
+    try { raw = listOf(await bostaGet(env, '/cities/' + encodeURIComponent(cityId) + '/districts')); } catch { continue; }
+    const rows = raw.flatMap((z) => Array.isArray(z.districts)
+      ? z.districts.map((x) => [x.districtId || x._id || x.id, cityId, c.name, z.zoneName || '', z.zoneOtherName || z.zoneNameAr || '', x.districtName || x.name, x.districtOtherName || x.nameAr || ''])
+      : [[z.districtId || z._id || z.id, cityId, c.name, z.zoneName || '', '', z.districtName || z.name, z.districtOtherName || z.nameAr || '']])
+      .filter((r) => r[0] && r[5]);
+    for (let i = 0; i < rows.length; i += 50) await db.batch(rows.slice(i, i + 50).map((r) => db.prepare(`INSERT INTO bosta_areas
+      (district_id, city_id, city, zone, zone_ar, district, district_ar) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT (district_id) DO UPDATE SET city_id=excluded.city_id, city=excluded.city, zone=excluded.zone, zone_ar=excluded.zone_ar,
+      district=excluded.district, district_ar=excluded.district_ar, updated_at=unixepoch()`).bind(...r.map((v) => String(v)))));
   }
+}
+
+async function ensureAreaFixes(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS bosta_area_fixes (order_id TEXT PRIMARY KEY, district_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending', detail TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT (unixepoch()))`).run();
+}
+
+// Change the drop-off area of a parcel Bosta has not picked up yet.
+export async function changeBostaArea(env, orderId, districtId) {
+  if (!bostaReady(env)) throw new StoreError('Bosta is not connected.');
+  if (!/^[\w-]{4,40}$/.test(districtId ?? '')) throw new StoreError('Choose the Bosta area.');
+  const db = env.DB;
+  await ensureAreaFixes(db);
+  const row = await db.prepare("SELECT b.provider_id, b.raw, o.address FROM order_bosta b JOIN orders o ON o.id=b.order_id WHERE b.order_id=? AND b.state='booked'").bind(orderId).first();
+  if (!row?.provider_id) throw new StoreError('This order is not booked with Bosta.');
+  let d = {}; try { d = JSON.parse(row.raw || '{}'); } catch {}
+  if (Number(d.state?.code) > 20) throw new StoreError('Bosta already picked this parcel up. Change the area in Bosta.');
+  const area = await db.prepare('SELECT city, district FROM bosta_areas WHERE district_id=?').bind(districtId).first();
+  const dropOffAddress = { firstLine: d.dropOffAddress?.firstLine || row.address, city: area?.city || d.dropOffAddress?.city?.name, districtId };
+  const tries = [];
+  for (const url of ['https://app.bosta.co/api/v2/deliveries/business/' + row.provider_id, 'https://app.bosta.co/api/v2/deliveries/' + row.provider_id]) {
+    let r, data = {};
+    try {
+      r = await fetch(url, { method: 'PUT', headers: { Authorization: env.BOSTA_API_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dropOffAddress }), signal: AbortSignal.timeout(15000) });
+      data = await r.json().catch(() => ({}));
+    } catch { tries.push('no answer'); continue; }
+    tries.push(r.status + ' ' + String(data?.message ?? '').slice(0, 120));
+    if (r.ok && data.success !== false) {
+      await db.prepare(`INSERT INTO bosta_area_fixes (order_id, district_id, state, detail) VALUES (?,?,'done',?)
+        ON CONFLICT (order_id) DO UPDATE SET district_id=excluded.district_id, state='done', detail=excluded.detail, updated_at=unixepoch()`)
+        .bind(orderId, districtId, tries.join(' | ')).run();
+      await refreshBostaOrder(env, orderId);
+      return;
+    }
+    if (r.status !== 404 && r.status !== 405) break;
+  }
+  await db.prepare(`INSERT INTO bosta_area_fixes (order_id, district_id, state, detail) VALUES (?,?,'failed',?)
+    ON CONFLICT (order_id) DO UPDATE SET district_id=excluded.district_id, state='failed', detail=excluded.detail, updated_at=unixepoch()`)
+    .bind(orderId, districtId, tries.join(' | ')).run();
+  throw new StoreError('Bosta did not accept the new area: ' + tries.at(-1));
+}
+
+// Area changes queued in the database are sent to Bosta by the scheduled job.
+export async function applyQueuedAreaFixes(env) {
+  if (!bostaReady(env)) return;
+  await ensureAreaFixes(env.DB);
+  const rows = await all(env.DB.prepare("SELECT order_id, district_id FROM bosta_area_fixes WHERE state='pending' LIMIT 10"));
+  for (const row of rows) { try { await changeBostaArea(env, row.order_id, row.district_id); } catch { /* recorded as failed */ } }
+}
+
+export async function bostaAreaOptions(db, cityName) {
+  try {
+    return await all(db.prepare('SELECT district_id AS id, district, zone, district_ar FROM bosta_areas WHERE city=? ORDER BY zone, district').bind(cityName));
+  } catch { return []; }
 }
