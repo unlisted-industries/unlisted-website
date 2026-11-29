@@ -1264,3 +1264,37 @@ test('overview links to conversion details; website duplicate removed; orders ca
   assert.match(page, /data-pixel-event="Purchase" data-event-id="order-[a-f0-9]{32}" data-value="680\.00"/);
   assert.match(page, /pixel-events\.js/);
 });
+test('owner selects orders and sends them to Bosta once, with COD collected', async () => {
+  admin = browser(); await admin('/admin/session', { action: 'password', password: ownerPassword });
+  await db.prepare("UPDATE variants SET inventory=10 WHERE id='v'").run();
+  const ids = [];
+  for (const i of [0, 1]) {
+    const web = browser();
+    const input = await customerCheckout(web, 'bosta-' + i + '@example.invalid', 'cod', '');
+    ids.push((await web('/api/checkout', input)).headers.get('Location').split('/').at(-1));
+  }
+  const list = await (await admin('/admin/orders')).text();
+  assert.match(list, /Send selected to Bosta/);
+  assert.match(list, new RegExp('name="id" value="' + ids[0] + '"'));
+  const review = await (await admin('/admin/bosta?id=' + ids[0] + '&id=' + ids[1])).text();
+  assert.match(review, /<option value="fixture-district"/);
+  assert.match(review, /Send 2 orders to Bosta/);
+  const before = providerBookings.length;
+  const sent = await admin('/admin/bosta-action', [['id', ids[0]], ['zone_' + ids[0], 'fixture-district'], ['id', ids[1]], ['zone_' + ids[1], 'fixture-district']]);
+  assert.match(sent.headers.get('Location'), /bosta=/);
+  assert.doesNotMatch(sent.headers.get('Location'), /error=/);
+  assert.equal(providerBookings.length, before + 2);
+  const booking = providerBookings.at(-1);
+  assert.equal(booking.type, 10); assert.equal(booking.cod, 680); assert.equal(booking.receiver.phone, '01000000000');
+  assert.equal(booking.dropOffAddress.districtId, 'fixture-district');
+  const order = await db.prepare('SELECT status, tracking FROM orders WHERE id=?').bind(ids[0]).first();
+  assert.equal(order.status, 'shipped'); assert.match(order.tracking, /^fixture-track-/);
+  await admin('/admin/bosta-action', [['id', ids[0]], ['zone_' + ids[0], 'fixture-district']]);
+  assert.equal(providerBookings.length, before + 2);
+});
+test('customers page shows returning customers across Shopify history and website orders', async () => {
+  admin = browser(); await admin('/admin/session', { action: 'password', password: ownerPassword });
+  const page = await (await admin('/admin/customers')).text();
+  assert.match(page, /Returning customer rate/);
+  assert.match(page, /Orders from returning customers/);
+});

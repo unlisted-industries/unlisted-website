@@ -101,3 +101,14 @@ for (const picker of document.querySelectorAll('[data-report-picker]')) {
     if (event.key === 'Escape') { picker.open = false; picker.querySelector('summary').focus(); }
   });
 }
+
+// Orders: select all ready orders and require at least one before opening the Bosta review.
+document.querySelectorAll('[data-bosta-form]').forEach((form) => {
+  const boxes = () => [...form.querySelectorAll('input[name="id"]')];
+  form.querySelector('[data-select-all]')?.addEventListener('change', (event) => {
+    boxes().forEach((box) => { box.checked = event.target.checked; });
+  });
+  form.addEventListener('submit', (event) => {
+    if (!boxes().some((box) => box.checked)) { event.preventDefault(); alert('Select at least one order.'); }
+  });
+});

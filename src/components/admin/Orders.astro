@@ -11,6 +11,7 @@ import { ensureShopifyImport } from '../../lib/shopify-import.js';
 import Fields from './Fields.astro';
 import Pagination from './Pagination.astro';
 import HistoricalOrder from './HistoricalOrder.astro';
+import { returningCustomers } from '../../lib/returning-customers.js';
 import { unifiedOrders, unifiedCustomers, historicalOrder, orderHref, orderReference } from '../../lib/order-history.js';
 const { section } = Astro.props;
 const offset = queryOffset(Astro.url);
@@ -44,6 +45,10 @@ const profiles = customerEmail ? await all(env.DB.prepare(customerEmail.startsWi
 const currentProfile = customerEmail ? await env.DB.prepare(`SELECT c.name,c.email,p.phone,p.address,p.city,p.governorate
   FROM customers c LEFT JOIN customer_profiles p ON p.customer_id=c.id WHERE c.email=? COLLATE NOCASE`).bind(customerEmail).first() : null;
 const base = '/admin/' + section;
+const loyalty = section === 'customers' && !customerEmail && !q && !offset ? await returningCustomers(env.DB) : null;
+const pct = (v) => Math.round(v * 1000) / 10 + '%';
+const selectable = section === 'orders' && !customerEmail && list.some((row) => !row.historical && ['new', 'confirmed'].includes(row.status));
+const bostaSent = section === 'orders' ? Astro.url.searchParams.get('bosta')?.slice(0, 300) : null;
 const label = { orders: 'Orders', customers: 'Customers', inbox: 'Inbox' }[section];
 const actions = order ? [
   ['confirm', 'Confirm order', order.status === 'new' && (order.payment_method === 'cod' || order.payment_status === 'paid')],
@@ -134,18 +139,38 @@ const actions = order ? [
     {currentProfile && <dl class="admin-kv">{Object.entries(currentProfile).filter(([,value]) => value).map(([key,value]) => <div><dt>{key}</dt><dd>{value}</dd></div>)}</dl>}
     {profiles.map(profile => <details class="admin-detail"><summary>Original profile information</summary><dl class="admin-kv">{Object.entries(JSON.parse(profile.data)).filter(([,value]) => value && typeof value !== 'object').map(([key,value]) => <div><dt>{key}</dt><dd>{String(value)}</dd></div>)}</dl></details>)}
   </div>}
+  {loyalty && <div class="admin-detail">
+    <h2>Returning customers</h2>
+    <p class="muted">All orders: Shopify history and this website. Cancelled orders are not counted.</p>
+    <dl class="admin-kv">
+      <div><dt>Customers</dt><dd>{loyalty.customers}</dd></div>
+      <div><dt>Returning customers (2+ orders)</dt><dd><strong>{loyalty.returning}</strong></dd></div>
+      <div><dt>Returning customer rate</dt><dd><strong>{pct(loyalty.rate)}</strong></dd></div>
+      <div><dt>Orders from returning customers</dt><dd>{loyalty.repeatOrders} of {loyalty.orders} ({pct(loyalty.repeatShare)})</dd></div>
+    </dl>
+    {loyalty.list.length > 0 && <details class="admin-detail"><summary>Who came back ({loyalty.list.length})</summary>
+      <div class="table-wrap"><table><thead><tr><th>Customer</th><th>Orders</th><th>First order</th><th>Last order</th></tr></thead>
+      <tbody>{loyalty.list.map((p) => <tr><td><a href={'/admin/customers?customer=' + encodeURIComponent(p.email)}>{p.name || p.email}</a><br /><small>{p.email}</small></td>
+        <td>{p.orders}</td><td>{displayDate(p.first)}</td><td>{displayDate(p.last)}</td></tr>)}</tbody></table></div>
+    </details>}
+  </div>}
   {!customerEmail && <form method="get" class="inline-form">
     <label>Search <input name="q" value={q} placeholder={section === 'orders' ? 'Email or order reference' : 'Name or email'} /></label>
     <button class="button">Search</button>
   </form>}
-  {section === 'orders' || customerEmail ? <div class="table-wrap"><table>
-    <thead><tr><th>Order</th><th>Customer</th><th>Order status</th><th>Payment</th><th>Total</th></tr></thead>
+  {bostaSent && <p class="store-notice" role="status">Sent to Bosta: {bostaSent}</p>}
+  {section === 'orders' || customerEmail ? <form method="get" action="/admin/bosta" data-bosta-form>
+    {selectable && <div class="bosta-bar"><label class="check"><input type="checkbox" data-select-all aria-label="Select all orders ready to ship" /> Select all</label>
+      <button class="button primary" data-bosta-send>Send selected to Bosta</button></div>}
+    <div class="table-wrap"><table>
+    <thead><tr>{selectable && <th class="select-col"><span class="visually-hidden">Select</span></th>}<th>Order</th><th>Customer</th><th>Order status</th><th>Payment</th><th>Total</th></tr></thead>
     <tbody>{(customerEmail ? customerOrders : list).slice(0, 25).map((row) => <tr>
+      {selectable && <td class="select-col">{!row.historical && ['new', 'confirmed'].includes(row.status) && <input type="checkbox" name="id" value={row.id} aria-label={'Select order ' + orderReference(row)} />}</td>}
       <td><a href={orderHref(row,true)}>{orderReference(row)}</a><br /><small>{displayDate(row.created_at)}</small></td>
       <td>{row.name}<br /><small>{row.email}</small></td><td><span class="pill">{row.status}</span></td>
       <td>{row.payment_method.toUpperCase()} · {row.payment_status}</td><td>{row.currency === 'EGP' ? money(row.total,true) : (row.total/100).toFixed(2) + ' ' + row.currency}</td>
     </tr>)}</tbody>
-  </table></div> : <div class="table-wrap"><table>
+  </table></div></form> : <div class="table-wrap"><table>
     <thead><tr><th>Customer</th><th>Email</th><th>Orders</th></tr></thead>
     <tbody>{list.slice(0, 25).map((row) => <tr>
       <td><a href={'/admin/customers?customer=' + encodeURIComponent(row.identity)}>{row.name || row.email || 'Customer without email'}</a></td>

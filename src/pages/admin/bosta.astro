@@ -1,0 +1,52 @@
+---
+import { env } from 'cloudflare:workers';
+import Admin from '../../layouts/Admin.astro';
+import Notice from '../../components/Notice.astro';
+import { currentUser } from '../../lib/auth.js';
+import { money } from '../../lib/content.js';
+import { bostaLookup, bostaReady, canSend, codAmount, ordersForBosta } from '../../lib/bosta-orders.js';
+
+const user = await currentUser(env, Astro, 'admin');
+if (!user) return Astro.redirect('/admin/login', 303);
+const orders = await ordersForBosta(env.DB, Astro.url.searchParams.getAll('id'));
+if (!orders.length) return Astro.redirect('/admin/orders?error=' + encodeURIComponent('Select at least one order.'), 303);
+const ready = bostaReady(env);
+const areas = ready ? bostaLookup(env) : null;
+const rows = [];
+for (const o of orders) {
+  const ok = canSend(o);
+  let area = null;
+  if (ok && areas) area = await areas(o).catch((e) => ({ error: String(e?.message || e), options: [] }));
+  rows.push({ o, ok, area });
+}
+const sendable = rows.filter((r) => r.ok && r.area?.city && r.area.options.length);
+---
+<Admin title="Send to Bosta" user={user}>
+  <div class="admin-heading"><div><p class="overline">STORE OPERATIONS</p><h1>Send to Bosta</h1>
+    <a class="quiet-link" href="/admin/orders">← Back to orders</a></div></div>
+  <Notice />
+  <section class="panel">
+    {!ready && <p class="store-notice store-error">Bosta is not connected. Add BOSTA_API_KEY in Cloudflare.</p>}
+    <p class="muted">Check each customer's area, then press the button. Cash on delivery orders ask Bosta to collect the full total.</p>
+    <form method="post" action="/admin/bosta-action">
+      <div class="table-wrap"><table>
+        <thead><tr><th>Order</th><th>Customer</th><th>Address</th><th>Bosta area</th><th>Bosta collects</th></tr></thead>
+        <tbody>{rows.map(({ o, ok, area }) => <tr>
+          <td><a href={'/admin/orders?order=' + o.id}>#{o.number}</a></td>
+          <td>{o.name}<br /><small>{o.phone}</small></td>
+          <td>{o.address}<br /><small>{o.city} · {o.shipping_label}</small></td>
+          <td>{!ok ? <span class="pill">{o.bosta_tracking || o.tracking ? 'Already sent · ' + (o.bosta_tracking || o.tracking) : 'Not ready (' + o.status + ')'}</span>
+            : area?.error ? <small>{area.error}</small>
+            : !area?.city ? <small>Bosta does not know “{o.shipping_label}”. Book it in Bosta.</small>
+            : <><input type="hidden" name="id" value={o.id} />
+              <select name={'zone_' + o.id} required aria-label={'Bosta area for order ' + o.number}>
+                <option value="">Choose area…</option>
+                {area.options.map((x) => <option value={x.id} selected={x.id === area.match}>{x.label}</option>)}
+              </select><br /><small>{area.city.name}</small></>}</td>
+          <td>{ok ? money(codAmount(o) * 100, true) : ''}</td>
+        </tr>)}</tbody>
+      </table></div>
+      <button class="button primary" disabled={!ready || !sendable.length}>Send {sendable.length} {sendable.length === 1 ? 'order' : 'orders'} to Bosta</button>
+    </form>
+  </section>
+</Admin>
