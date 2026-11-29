@@ -112,3 +112,11 @@ document.querySelectorAll('[data-bosta-form]').forEach((form) => {
     if (!boxes().some((box) => box.checked)) { event.preventDefault(); alert('Select at least one order.'); }
   });
 });
+
+// Add-device page: read the one-time key from the link (#token=...) and submit it.
+document.querySelectorAll('[data-device-form]').forEach((form) => {
+  const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  form.elements.token.value = token;
+  if (token) form.submit();
+});
