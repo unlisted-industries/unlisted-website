@@ -1,0 +1,37 @@
+---
+import { env } from 'cloudflare:workers';
+import Admin from '../../layouts/Admin.astro';
+import { currentUser } from '../../lib/auth.js';
+import { isToken } from '../../lib/db.js';
+import { displayDate } from '../../lib/content.js';
+import { listDevices } from '../../lib/admin-devices.js';
+
+const user = await currentUser(env, Astro, 'admin');
+if (!user) return Astro.redirect('/admin/login', 303);
+const devices = await listDevices(env.DB);
+const token = Astro.url.searchParams.get('link');
+const link = isToken(token, 32) ? new URL('/admin/device#token=' + token, Astro.url.origin).href : null;
+---
+<Admin title="Devices" user={user}>
+  <div class="admin-heading"><div><p class="overline">OWNER ACCESS</p><h1>Devices</h1></div></div>
+  <section class="panel">
+    <p class="muted">These devices open the dashboard without a password.</p>
+    {devices.length ? <div class="table-wrap"><table>
+      <thead><tr><th>Device</th><th>Added</th><th>Last used</th><th></th></tr></thead>
+      <tbody>{devices.map((d) => <tr><td>{d.name}</td><td>{displayDate(d.created_at)}</td><td>{displayDate(d.last_seen)}</td>
+        <td><form method="post" action="/admin/device-action"><input type="hidden" name="op" value="remove" /><input type="hidden" name="id" value={d.id} />
+          <button class="button danger">Remove</button></form></td></tr>)}</tbody>
+    </table></div> : <p>No devices yet.</p>}
+  </section>
+  <section class="panel">
+    <h2>Add a device</h2>
+    {link ? <>
+      <p>Open this link on the new device within 24 hours. It works once.</p>
+      <p><input readonly value={link} onclick="this.select()" style="width:100%" /></p>
+    </> : <form method="post" action="/admin/device-action" class="admin-form">
+      <input type="hidden" name="op" value="add" />
+      <label>Device name<input name="name" maxlength="60" placeholder="e.g. Laptop" required /></label>
+      <button class="button primary">Create link</button>
+    </form>}
+  </section>
+</Admin>

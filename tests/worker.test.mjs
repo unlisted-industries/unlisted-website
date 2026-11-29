@@ -1298,3 +1298,19 @@ test('customers page shows returning customers across Shopify history and websit
   assert.match(page, /Returning customer rate/);
   assert.match(page, /Orders from returning customers/);
 });
+test('a trusted device opens the dashboard without a password; others still need it', async () => {
+  admin = browser(); await admin('/admin/session', { action: 'password', password: ownerPassword });
+  const created = await admin('/admin/device-action', { op: 'add', name: 'Phone' });
+  const token = /link=([0-9a-f]{64})/.exec(created.headers.get('Location'))[1];
+  const phone = browser();
+  assert.equal((await phone('/admin')).headers.get('Location'), '/admin/login');
+  assert.equal((await phone('/admin/device-action', { op: 'trust', token })).headers.get('Location'), '/admin');
+  assert.equal((await phone('/admin')).status, 200);
+  assert.match(await (await phone('/admin/devices')).text(), /Phone/);
+  const reused = browser();
+  assert.match((await reused('/admin/device-action', { op: 'trust', token })).headers.get('Location'), /error=/);
+  assert.equal((await reused('/admin')).headers.get('Location'), '/admin/login');
+  const id = await db.prepare("SELECT id FROM admin_devices WHERE name='Phone'").first('id');
+  await admin('/admin/device-action', { op: 'remove', id });
+  assert.equal((await phone('/admin')).headers.get('Location'), '/admin/login');
+});

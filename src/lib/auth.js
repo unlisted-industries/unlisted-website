@@ -1,6 +1,7 @@
 import { isToken, makeToken, sha256, statements, unixNow } from './db.js';
 import { clearCookie, setCookie, StoreError } from './http.js';
 import { ensureOwnerPasswordSchema } from './admin-password-schema.js';
+import { deviceOwner } from './admin-devices.js';
 
 const loginWindow = 15 * 60;
 const accounts = {
@@ -111,6 +112,17 @@ export async function confirmLogin(env, context, purpose, raw) {
 }
 
 export async function currentUser(env, context, purpose = 'account') {
+  const user = await sessionUser(env, context, purpose);
+  if (user || purpose !== 'admin') return user;
+  // A trusted owner device opens the dashboard without a password.
+  const email = await deviceOwner(env, context);
+  if (!email || !canAdmin(env, email)) return null;
+  await env.DB.prepare('INSERT INTO customers (id, email) VALUES (?, ?) ON CONFLICT (email) DO NOTHING').bind(makeToken(), email).run();
+  const owner = await env.DB.prepare('SELECT id, name, email FROM customers WHERE email = ?').bind(email).first();
+  return owner ? { ...owner, password_change_until: 0, device: true } : null;
+}
+
+async function sessionUser(env, context, purpose) {
   const raw = context.cookies.get(accounts[purpose].cookie)?.value;
   if (!isToken(raw, 32)) return null;
   const owner = purpose === 'admin';
