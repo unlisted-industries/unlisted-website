@@ -18,6 +18,7 @@ const telegram = [];
 let failTelegram = false;
 const providerRefunds=[],providerBookings=[];
 let refundTimeout=false;
+let bostaCode=10;
 let runtime, db, admin;
 
 function browser() {
@@ -72,9 +73,9 @@ before(async () => {
       }
       if(url.href==='https://app.bosta.co/api/v2/cities') return Response.json({success:true,data:{list:[{_id:'fixture-cairo',name:'Cairo',nameAr:'القاهرة'},{_id:'fixture-alex',name:'Alexandria'},{_id:'fixture-test',name:'Test city'}]}});
       if(url.href.startsWith('https://app.bosta.co/api/v2/cities/')) return Response.json({success:true,data:[{zoneName:'Fixture zone',districts:[{districtId:'fixture-district',districtName:'Nasr City'}]}]});
-      if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/business/fixture-track-')) return Response.json({success:true,data:{type:{value:'SEND'},state:{value:'Pickup requested'},cod:680,dropOffAddress:{firstLine:'Test address',city:{name:'Cairo'},district:{name:'Nasr City'}}}});
+      if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/business/fixture-track-')) return Response.json({success:true,data:{type:{code:10,value:'Send'},state:{code:bostaCode,value:bostaCode===45?'Delivered':'Pickup requested'},cod:680,attemptsCount:0,confirmationStatus:{latestSource:'whatsapp',value:'confirmed'},wallet:{cashCycle:null},dropOffAddress:{firstLine:'Test address',city:{name:'Cairo'},district:{name:'Nasr City'}}}});
       if(url.href==='https://app.bosta.co/api/v2/deliveries?apiVersion=1') {
-        providerBookings.push(await request.json());return Response.json({success:true,data:{_id:'fixture-booking-'+providerBookings.length,trackingNumber:'fixture-track-'+providerBookings.length,state:{value:'Pickup requested'}}});
+        providerBookings.push(await request.json());return Response.json({success:true,data:{_id:'fixture-booking-'+providerBookings.length,trackingNumber:'fixture-track-'+providerBookings.length,state:{code:10,value:'Pickup requested'}}});
       }
       if (url.href === 'https://api.resend.com/emails') {
         mail.push(await request.json());
@@ -1287,13 +1288,22 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   assert.doesNotMatch(sent.headers.get('Location'), /error=/);
   assert.equal(providerBookings.length, before + 2);
   const booking = providerBookings.at(-1);
+  assert.match(booking.webhookUrl, /^https:\/\/unlisted\.test\/api\/bosta-webhook\?key=[0-9a-f]{40}$/);
   assert.equal(booking.type, 10); assert.equal(booking.cod, 680); assert.equal(booking.receiver.phone, '01000000000');
   assert.equal(booking.dropOffAddress.districtName, 'Test city');
-  assert.match(await (await admin('/admin/orders')).text(), /Bosta · Pickup requested/);
+  assert.match(await (await admin('/admin/orders')).text(), /Bosta · New/);
   const order = await db.prepare('SELECT status, tracking FROM orders WHERE id=?').bind(ids[0]).first();
   assert.equal(order.status, 'shipped'); assert.match(order.tracking, /^fixture-track-/);
   const detail = await (await admin('/admin/orders?order=' + ids[0])).text();
-  assert.match(detail, /Bosta type<\/dt><dd>SEND/); assert.match(detail, /Bosta · Pickup requested/); assert.match(detail, /Nasr City · Cairo/);
+  assert.match(detail, /Bosta type<\/dt><dd>Send/); assert.match(detail, /Bosta · New/);
+  assert.match(detail, /WhatsApp confirmation<\/dt><dd>Confirmed/); assert.match(detail, /COD · In progress/);
+  assert.match(await (await admin('/admin/orders')).text(), /WhatsApp: Confirmed/);
+  bostaCode = 45;
+  const done = await (await admin('/admin/orders?order=' + ids[0])).text();
+  assert.match(done, /Bosta · Delivered/); assert.match(done, /COD · Collected by Bosta/);
+  assert.deepEqual({ ...await db.prepare('SELECT status, payment_status FROM orders WHERE id=?').bind(ids[0]).first() }, { status: 'delivered', payment_status: 'paid' });
+  bostaCode = 10;
+  assert.equal((await browser()('/api/bosta-webhook?key=wrong', { trackingNumber: 'x' })).status, 404); assert.match(detail, /Nasr City · Cairo/);
   await admin('/admin/bosta-action', [['id', ids[0]], ['zone_' + ids[0], 'fixture-district']]);
   assert.equal(providerBookings.length, before + 2);
 });
