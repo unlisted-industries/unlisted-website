@@ -21,7 +21,7 @@
     const empty = panel.querySelector('[data-live-empty]');
     const updated = panel.querySelector('[data-live-updated]');
     let state = JSON.parse(panel.dataset.liveInitial);
-    let points = [], centers = {}, frame, timer, lastPaint = 0, inView = true;
+    let points = [], centers = {}, frame, timer, inView = true;
     let width = 300, height = 220, rotation = -.45;
     const countryName = (code) => { try { return regions.of(code) || code; } catch { return code; } };
 
@@ -104,17 +104,7 @@
         context.strokeStyle = '#fff';context.lineWidth = 1.2;context.stroke();
       }
     }
-    function animate(time) {
-      frame = undefined;
-      if (document.visibilityState !== 'visible' || !inView) return;
-      if (time - lastPaint >= 33) {
-        if (!reducedMotion.matches) rotation += Math.min(time - (lastPaint || time), 60) * .00009;
-        lastPaint = time;
-        paint(time);
-      }
-      if (!reducedMotion.matches) frame = requestAnimationFrame(animate);
-    }
-    function startAnimation() { if (!frame) frame = requestAnimationFrame(animate); }
+    function startAnimation() { if (!frame) frame = requestAnimationFrame((time) => { frame = undefined; paint(time); }); }
     function resize() {
       const bounds = canvas.getBoundingClientRect();
       width = Math.max(1, bounds.width);height = Math.max(1, bounds.height);
@@ -148,7 +138,7 @@
       if (inView) { startAnimation();refresh(); } else clearTimeout(timer);
     }).observe(panel);
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') { lastPaint = 0;startAnimation();refresh(); } else clearTimeout(timer);
+      if (document.visibilityState === 'visible') { startAnimation();refresh(); } else clearTimeout(timer);
     });
     reducedMotion.addEventListener('change', () => { paint(performance.now());startAnimation(); });
     world.then((data) => {

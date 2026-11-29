@@ -137,3 +137,22 @@ export async function sendOrdersToBosta(env, form) {
   }
   return { booked, failed };
 }
+
+// What Bosta has on file for a booked order, for checking type, address and cash.
+export async function bostaDelivery(env, tracking) {
+  if (!bostaReady(env) || !/^[\w-]{4,40}$/.test(tracking ?? '')) return null;
+  try {
+    const r = await fetch('https://app.bosta.co/api/v2/deliveries/business/' + encodeURIComponent(tracking),
+      { headers: { Authorization: env.BOSTA_API_KEY }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return { error: 'Bosta did not answer (HTTP ' + r.status + ').' };
+    const d = (await r.json())?.data ?? {};
+    const name = (v) => typeof v === 'string' ? v : v?.name ?? v?.nameAr ?? '';
+    const a = d.dropOffAddress ?? {};
+    return {
+      type: name(d.type) || d.type?.value || String(d.type?.code ?? ''),
+      state: d.state?.value ?? name(d.state),
+      cod: d.cod ?? 0,
+      address: [a.firstLine, name(a.district) || a.districtName, name(a.zone), name(a.city)].filter(Boolean).join(' · '),
+    };
+  } catch { return { error: 'Bosta did not answer.' }; }
+}

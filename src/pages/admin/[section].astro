@@ -19,7 +19,7 @@ const user = await currentUser(env, Astro, 'admin');
 if (!user) return Astro.redirect('/admin/login', 303);
 const section = Astro.params.section;
 if (section === 'website') return Astro.redirect('/admin', 302);
-const workspace = workspaceSections.find(({ key }) => key === section);
+const workspace = workspaceSections.find(({ key }) => key === section) ?? (section === 'automations' ? { key: 'automations', label: 'Automations' } : undefined);
 const label = workspace?.label ?? [
   ...adminSections, ['inventory', 'Inventory'], ['analytics', 'Analytics'], ['conversion', 'Conversion rate'], ['online-store', 'Online Store'],
 ].find(([key]) => key === section)?.[1];
