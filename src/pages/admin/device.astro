@@ -1,0 +1,26 @@
+---
+import Admin from '../../layouts/Admin.astro';
+import Notice from '../../components/Notice.astro';
+---
+<Admin title="Add this device">
+  <div class="panel">
+    <p class="overline">OWNER ACCESS</p>
+    <h1>Add this device</h1>
+    <Notice />
+    <p>This device will open the dashboard without a password.</p>
+    <form method="post" action="/admin/device-action" class="form" data-device-form>
+      <input type="hidden" name="op" value="trust" />
+      <input type="hidden" name="token" value="" />
+      <button class="btn" type="submit">TRUST THIS DEVICE</button>
+    </form>
+  </div>
+  <script is:inline>
+    (() => {
+      const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+      history.replaceState(null, '', location.pathname + location.search);
+      const form = document.querySelector('[data-device-form]');
+      form.token.value = token;
+      if (token && !location.search.includes('error=')) form.submit();
+    })();
+  </script>
+</Admin>

@@ -41,6 +41,7 @@ const searchable = [
         <div class="admin-profile-menu">
           <small>{user.email}</small>
           <a href="/" target="_blank" rel="noopener">View store ↗</a>
+          <a href="/admin/devices">Devices</a>
           {password && <a href="/admin/password">Change password</a>}
           <form method="post" action="/admin/session"><input type="hidden" name="action" value="logout" /><button type="submit">Sign out</button></form>
         </div>
