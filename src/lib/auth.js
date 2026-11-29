@@ -5,7 +5,7 @@ import { ensureOwnerPasswordSchema } from './admin-password-schema.js';
 const loginWindow = 15 * 60;
 const accounts = {
   account: { cookie: 'unlisted_account', path: '/', age: 30 * 86400, returnTo: '/account' },
-  admin: { cookie: 'unlisted_admin', path: '/admin', age: 12 * 3600, returnTo: '/admin' },
+  admin: { cookie: 'unlisted_admin', path: '/admin', age: 365 * 86400, returnTo: '/admin' },
 };
 
 export function adminEmails(env) {
