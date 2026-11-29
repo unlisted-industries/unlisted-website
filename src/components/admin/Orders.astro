@@ -12,6 +12,7 @@ import Fields from './Fields.astro';
 import Pagination from './Pagination.astro';
 import HistoricalOrder from './HistoricalOrder.astro';
 import { returningCustomers } from '../../lib/returning-customers.js';
+import { bostaDelivery } from '../../lib/bosta-orders.js';
 import { unifiedOrders, unifiedCustomers, historicalOrder, orderHref, orderReference } from '../../lib/order-history.js';
 const { section } = Astro.props;
 const offset = queryOffset(Astro.url);
@@ -34,6 +35,7 @@ const history = section === 'orders' && id?.startsWith('history:') ? await histo
 const list = order || customerEmail || history ? [] : await queries[section]();
 const chosenMethod = order ? await env.DB.prepare('SELECT method FROM order_payment_choices WHERE order_id=?').bind(order.id).first('method') ?? order.payment_method : '';
 const lines = order ? await orderLines(env.DB, order.id) : [];
+const bosta = order?.tracking ? await bostaDelivery(env, order.tracking) : null;
 const sets = order ? await orderSets(env.DB,order.id) : [];
 const payments = order ? await all(env.DB.prepare('SELECT * FROM payment_events WHERE order_id = ? ORDER BY created_at').bind(order.id)) : [];
 const returns = order ? (await customerReturns(env.DB, order)).requests : [];
@@ -94,6 +96,12 @@ const actions = order ? [
         <div><dt>Phone</dt><dd>{order.phone}</dd></div>
         <div><dt>Delivery address</dt><dd>{order.address}, {order.city}, {order.shipping_label}</dd></div>
         {order.tracking && <div><dt>Tracking</dt><dd>{order.tracking}</dd></div>}
+        {bosta && (bosta.error ? <div><dt>Bosta</dt><dd>{bosta.error}</dd></div> : <>
+          <div><dt>Bosta type</dt><dd>{bosta.type}</dd></div>
+          <div><dt>Bosta status</dt><dd>{bosta.state}</dd></div>
+          <div><dt>Bosta address</dt><dd>{bosta.address}</dd></div>
+          <div><dt>Bosta collects</dt><dd>{bosta.cod} EGP</dd></div>
+        </>)}
         {order.payment_note && <div><dt>Refund reference</dt><dd>{order.payment_note}</dd></div>}
       </dl>
     </section>
@@ -114,8 +122,8 @@ const actions = order ? [
     {returns.map((row) => <li><a href={'/admin/returns?return=' + row.id}>{row.quantity} × {row.product_title} · {returnLabel(row)}</a></li>)}
   </ul></section>}
 </> : section === 'inbox' ? <section class="panel">
-  <div class="tabs"><a href="/admin/inbox" aria-current={inbox === 'messages' ? 'page' : undefined}>Contact messages</a>
-    <a href="/admin/inbox?kind=preorders" aria-current={inbox === 'preorders' ? 'page' : undefined}>Pre-orders</a></div>
+  {inbox === 'preorders' ? <div class="tabs"><a href="/admin/orders">All orders</a><a href="/admin/returns">Returns &amp; exchanges</a><a href="/admin/inbox?kind=preorders" aria-current="page">Pre-orders</a></div>
+    : <div class="tabs"><a href="/admin/inbox" aria-current="page">Contact messages</a><a href="/admin/inbox?kind=preorders">Pre-orders</a></div>}
   {inbox === 'preorders' ? <div class="table-wrap"><table>
     <thead><tr><th>#</th><th>Customer</th><th>Size</th><th>Address</th><th>Deposit</th><th>Collect on delivery</th></tr></thead>
     <tbody>{list.slice(0, 25).map((row) => <tr><td>{preorderNo(row)}<br /><small>{displayDate(row.created_at)}</small></td><td>{row.name}<br /><small>{row.email}</small><br /><small>{row.phone}</small></td><td>{row.variant_title}</td><td>{row.address}, {row.city}, {row.shipping_label}</td><td><span class="pill">{row.status === 'pending' ? 'awaiting payment' : row.status}</span> {money(row.deposit, true)}</td><td>{money(row.balance, true)}</td></tr>)}</tbody>
@@ -133,7 +141,7 @@ const actions = order ? [
   {!list.length && <p class="muted">No {inbox === 'preorders' ? 'pre-orders' : 'messages'} yet.</p>}
   <Pagination offset={offset} more={list.length > 25} />
 </section> : <section class="panel">
-  {section === 'orders' && <div class="tabs"><a href="/admin/orders" aria-current="page">All orders</a><a href="/admin/returns">Returns &amp; exchanges</a></div>}
+  {section === 'orders' && <div class="tabs"><a href="/admin/orders" aria-current="page">All orders</a><a href="/admin/returns">Returns &amp; exchanges</a><a href="/admin/inbox?kind=preorders">Pre-orders</a></div>}
   {customerEmail && <div class="admin-detail">
     <h2>Customer profile</h2>
     {currentProfile && <dl class="admin-kv">{Object.entries(currentProfile).filter(([,value]) => value).map(([key,value]) => <div><dt>{key}</dt><dd>{value}</dd></div>)}</dl>}

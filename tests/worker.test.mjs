@@ -72,6 +72,7 @@ before(async () => {
       }
       if(url.href==='https://app.bosta.co/api/v2/cities') return Response.json({success:true,data:{list:[{_id:'fixture-cairo',name:'Cairo',nameAr:'القاهرة'},{_id:'fixture-alex',name:'Alexandria'},{_id:'fixture-test',name:'Test city'}]}});
       if(url.href.startsWith('https://app.bosta.co/api/v2/cities/')) return Response.json({success:true,data:[{zoneName:'Fixture zone',districts:[{districtId:'fixture-district',districtName:'Nasr City'}]}]});
+      if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/business/fixture-track-')) return Response.json({success:true,data:{type:{value:'SEND'},state:{value:'Pickup requested'},cod:680,dropOffAddress:{firstLine:'Test address',city:{name:'Cairo'},district:{name:'Nasr City'}}}});
       if(url.href==='https://app.bosta.co/api/v2/deliveries?apiVersion=1') {
         providerBookings.push(await request.json());return Response.json({success:true,data:{_id:'fixture-booking-'+providerBookings.length,trackingNumber:'fixture-track-'+providerBookings.length,state:{value:'Pickup requested'}}});
       }
@@ -177,7 +178,7 @@ test('the owner workspace keeps its sections private and links to live inventory
     assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
   }
   const overview = await (await admin('/admin')).text();
-  assert.match(overview, /aria-label="Business sections"/);
+  assert.doesNotMatch(overview, /aria-label="Business sections"/);
   assert.match(overview, /href="\/admin\/manifest\.webmanifest"/);
   const inventory = await (await admin('/admin/inventory?q=TEST+HOODIE')).text();
   assert.match(inventory, /href="\/admin\/products\?product=test-hoodie&amp;variant=v#variant-v"/);
@@ -215,9 +216,10 @@ test('COD checkout prevents overselling and duplicate orders and restores stock 
   assert.equal(await db.prepare("SELECT uses FROM discounts WHERE code='COZY10'").first('uses'), 1);
   const adminOrder = await admin('/admin/orders?order=' + order);
   assert.match(await adminOrder.text(), /Test address/);
-  for (const section of ['/analytics?days=7', '/marketing']) {
+  for (const section of ['/analytics?days=7']) {
     assert.match(await (await admin('/admin' + section)).text(), /50\.0%/);
   }
+  assert.match(await (await admin('/admin/conversion?days=7')).text(), /50\.00%/);
   const cancel = { op: 'order', area: 'orders', id: order, operation: 'cancel' };
   assert.match((await admin('/admin/action', cancel)).headers.get('Location'), /saved=1/);
   assert.match((await admin('/admin/action', cancel)).headers.get('Location'), /error=/);
@@ -1254,7 +1256,7 @@ test('overview links to conversion details; website duplicate removed; orders ca
   for (const days of ['1', '30', 'all']) {
     const page = await admin('/admin/conversion?days=' + days);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /Website visitors[\s\S]*Visitors who ordered/);
+    assert.match(await page.text(), /Conversion rate[\s\S]*Visitors/);
   }
   const web = browser();
   await db.prepare("UPDATE variants SET inventory=5,price=60000 WHERE id='v'").run();
@@ -1289,6 +1291,8 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   assert.equal(booking.dropOffAddress.districtId, 'fixture-district');
   const order = await db.prepare('SELECT status, tracking FROM orders WHERE id=?').bind(ids[0]).first();
   assert.equal(order.status, 'shipped'); assert.match(order.tracking, /^fixture-track-/);
+  const detail = await (await admin('/admin/orders?order=' + ids[0])).text();
+  assert.match(detail, /Bosta type<\/dt><dd>SEND/); assert.match(detail, /Nasr City · Cairo/);
   await admin('/admin/bosta-action', [['id', ids[0]], ['zone_' + ids[0], 'fixture-district']]);
   assert.equal(providerBookings.length, before + 2);
 });

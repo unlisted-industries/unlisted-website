@@ -38,6 +38,10 @@ if (menu) {
   const isOpen = () => menu.getAttribute('aria-expanded') === 'true';
   menu.addEventListener('click', () => menu.setAttribute('aria-expanded', String(!isOpen())));
   const sidebar = document.getElementById(menu.getAttribute('aria-controls'));
+  sidebar.addEventListener('click', (event) => { if (event.target.closest('a')) menu.setAttribute('aria-expanded', 'false'); });
+  document.addEventListener('click', (event) => {
+    if (isOpen() && !sidebar.contains(event.target) && !menu.contains(event.target)) menu.setAttribute('aria-expanded', 'false');
+  });
   sidebar.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && isOpen()) {
       menu.setAttribute('aria-expanded', 'false');
