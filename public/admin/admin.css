@@ -365,5 +365,6 @@ td small { color: var(--muted); }
   .print-sheet img { display: block; width: 100%; height: auto; page-break-after: always; break-after: page; }
   .print-sheet img:last-child { page-break-after: auto; break-after: auto; }
 }
-@media (max-width: 700px) { .admin-printer [data-printer-name] { display: none; } }
+.admin-printer [data-printer-name] { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 700px) { .admin-printer [data-printer-name] { max-width: 70px; } }
 .admin-header > .admin-search { margin-inline: auto; }

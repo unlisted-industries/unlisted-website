@@ -1,6 +1,7 @@
 import { all } from './db.js';
 import { orderNo } from './order-number.js';
-import { codAmount, ensureBostaOrders } from './bosta-orders.js';
+import { StoreError } from './http.js';
+import { bostaReady, codAmount, ensureBostaOrders } from './bosta-orders.js';
 
 // Order label printing. Each successful print is counted per order so the
 // dashboard shows which orders already have a label and how many times.
@@ -69,4 +70,41 @@ export async function labelData(db, ids) {
       printed: status[id]?.count ?? 0,
     };
   });
+}
+
+const toBase64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
+
+// Bosta answers with a PDF, either raw or as base64 inside JSON ({data}, {data:{awb}}, {awb}).
+async function pdfFrom(response) {
+  if (!response.ok) return null;
+  if (/pdf|octet-stream/i.test(response.headers.get('Content-Type') ?? '')) return toBase64(new Uint8Array(await response.arrayBuffer()));
+  const body = await response.json().catch(() => null);
+  const value = [body?.data, body?.data?.awb, body?.data?.data, body?.awb, body?.data?.pdf].find((v) => typeof v === 'string' && v.length > 100);
+  if (!value) return null;
+  const clean = value.replace(/^data:application\/pdf;base64,/, '');
+  return atob(clean.slice(0, 8)).startsWith('%PDF') ? clean : null;
+}
+
+// Bosta's own airway bill (A6 PDF) for one order already sent to Bosta.
+export async function bostaAirwayBill(env, id) {
+  if (!bostaReady(env)) throw new StoreError('Bosta is not connected.');
+  await ensureBostaOrders(env.DB);
+  if (!/^[0-9a-f]{32}$/.test(String(id))) throw new StoreError('Order was not found.', 404);
+  const row = await env.DB.prepare(`SELECT o.id, o.number, b.tracking, b.provider_id FROM orders o
+    LEFT JOIN order_bosta b ON b.order_id=o.id AND b.state='booked' WHERE o.id=?`).bind(id).first();
+  if (!row) throw new StoreError('Order was not found.', 404);
+  const number = orderNo(row);
+  if (!row.tracking) throw new StoreError(number + ' is not sent to Bosta yet. Send it to Bosta first.');
+  const headers = { Authorization: env.BOSTA_API_KEY };
+  const query = new URLSearchParams({ trackingNumbers: row.tracking, requestedAwbType: 'A6', lang: 'ar' });
+  const tries = [
+    () => fetch('https://app.bosta.co/api/v2/deliveries/mass-awb?' + query, { headers, signal: AbortSignal.timeout(20000) }),
+    () => fetch('https://app.bosta.co/api/v2/deliveries/mass-awb', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.fromEntries(query)), signal: AbortSignal.timeout(20000) }),
+    ...(row.provider_id ? [() => fetch('https://app.bosta.co/api/v2/deliveries/awb/' + encodeURIComponent(row.provider_id), { headers, signal: AbortSignal.timeout(20000) })] : []),
+  ];
+  for (const attempt of tries) {
+    try { const pdf = await pdfFrom(await attempt()); if (pdf) return { id: row.id, number, tracking: row.tracking, pdf }; } catch {}
+  }
+  throw new StoreError('Bosta did not send the airway bill for ' + number + '. Try again in a minute.', 502);
 }

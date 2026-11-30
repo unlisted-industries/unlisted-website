@@ -1,4 +1,4 @@
-// Label printer for the owner dashboard (Xprinter XP-P328B and similar 3-inch printers).
+// Label printer for the owner dashboard. Prints Bosta's airway bill, resized to the label, (Xprinter XP-P328B and similar 3-inch printers).
 // Bluetooth and USB print straight from Chrome/Edge without a driver: each label is drawn
 // on a canvas (so Arabic names print correctly) and sent as a 1-bit image in TSPL (sticker
 // labels) or ESC/POS (receipt roll). "Computer printer" uses the installed Windows driver
@@ -20,7 +20,7 @@
   ];
   const USB_FILTERS = [{ classCode: 7 }, { vendorId: 0x0483 }, { vendorId: 0x1fc9 }, { vendorId: 0x0416 }, { vendorId: 0x28e9 }, { vendorId: 0x2d37 }, { vendorId: 0x6868 }];
 
-  let settings = { mode: 'bluetooth', paper: 'label', width: 76, height: 100, name: '', id: '' };
+  let settings = { mode: 'bluetooth', paper: 'label', width: 75, height: 124, name: '', id: '' };
   try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch {}
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
   let link = null; // { kind, name, write(bytes), close() }
@@ -63,7 +63,7 @@
     try { await device?.forget?.(); } catch {}
     refresh();
   });
-  dialog.querySelector('[data-printer-test]').addEventListener('click', () => printLabels([sample()], null));
+  dialog.querySelector('[data-printer-test]').addEventListener('click', (event) => printLabels(null, event.currentTarget));
 
   // ---------- Connections ----------
   function disconnect() {
@@ -307,24 +307,73 @@
     return join(parts);
   }
 
-  function canvasFor(label) {
-    const width = Math.min(MAX_DOTS, settings.width * DOTS_PER_MM);
-    return draw(label, width, settings.paper === 'receipt' ? null : settings.height * DOTS_PER_MM);
+  const targetSize = () => [Math.min(MAX_DOTS, settings.width * DOTS_PER_MM), settings.height * DOTS_PER_MM];
+
+  // Bosta's airway bill: render the PDF, trim the white border, and fit it to the label.
+  let pdfjs = null;
+  async function awbCanvases(base64) {
+    pdfjs ??= await import('/admin/pdfjs/pdf.min.mjs').then((m) => { m.GlobalWorkerOptions.workerSrc = '/admin/pdfjs/pdf.worker.min.mjs'; return m; });
+    const data = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const task = pdfjs.getDocument({ data, isEvalSupported: false, standardFontDataUrl: '/admin/pdfjs/standard_fonts/',
+      cMapUrl: '/admin/pdfjs/cmaps/', cMapPacked: true, wasmUrl: '/admin/pdfjs/wasm/' });
+    const doc = await task.promise;
+    const out = [];
+    for (let n = 1; n <= Math.min(doc.numPages, 4); n++) {
+      const page = await doc.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: 2000 / Math.max(base.width, base.height) });
+      const src = document.createElement('canvas');
+      src.width = Math.ceil(viewport.width); src.height = Math.ceil(viewport.height);
+      const ctx = src.getContext('2d', { willReadFrequently: true });
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, src.width, src.height);
+      await page.render({ canvasContext: ctx, canvas: src, viewport }).promise;
+      const fitted = fit(src, base.width > base.height * 1.1);
+      if (fitted) out.push(fitted);
+    }
+    await task.destroy();
+    if (!out.length) throw new Error('The airway bill from Bosta was empty.');
+    return out;
   }
 
-  // Print through the installed Windows driver (browser print window).
-  async function systemPrint(labels) {
+  function fit(src, turn) {
+    const { width, height } = src;
+    const px = src.getContext('2d').getImageData(0, 0, width, height).data;
+    let x0 = width, y0 = height, x1 = -1, y1 = -1;
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11 < 200) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+    if (x1 < 0) return null;
+    const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+    const [W, H] = targetSize();
+    const margin = 8;
+    // A landscape bill (turn) is rotated to fill the tall label.
+    const [fw, fh] = turn ? [ch, cw] : [cw, ch];
+    const scale = Math.min((W - margin * 2) / fw, (H - margin * 2) / fh);
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.translate(W / 2, H / 2);
+    if (turn) ctx.rotate(Math.PI / 2);
+    ctx.drawImage(src, x0, y0, cw, ch, -cw * scale / 2, -ch * scale / 2, cw * scale, ch * scale);
+    return canvas;
+  }
+
+  // Print through the installed driver / phone print service (browser print window).
+  async function systemPrint(canvases) {
     const sheet = document.querySelector('[data-print-sheet]');
-    sheet.replaceChildren(...labels.map((label) => { const img = new Image(); img.alt = ''; img.src = canvasFor(label).toDataURL('image/png'); return img; }));
+    sheet.replaceChildren(...canvases.map((canvas) => { const img = new Image(); img.alt = ''; img.src = canvas.toDataURL('image/png'); return img; }));
     await Promise.all([...sheet.images].map((img) => img.decode().catch(() => {})));
     const page = document.createElement('style');
-    page.textContent = `@page { size: ${settings.width}mm ${settings.paper === 'receipt' ? 'auto' : settings.height + 'mm'}; margin: 0; }`;
+    page.textContent = `@page { size: ${settings.width}mm ${settings.height}mm; margin: 0; }`;
     document.head.append(page);
     document.body.classList.add('printing-labels');
     window.print();
     document.body.classList.remove('printing-labels');
     page.remove(); sheet.replaceChildren();
-    return window.confirm('Did the label' + (labels.length > 1 ? 's' : '') + ' print correctly? Press OK to mark ' + (labels.length > 1 ? 'them' : 'it') + ' as printed.');
+    return window.confirm('Did the label' + (canvases.length > 1 ? 's' : '') + ' print correctly? Press OK to mark ' + (canvases.length > 1 ? 'them' : 'it') + ' as printed.');
   }
 
   // ---------- Printing orders ----------
@@ -335,7 +384,7 @@
     if (!response.ok) throw new Error(data.error || 'Printed, but the count was not saved.');
     for (const [id, info] of Object.entries(data.printed || {})) {
       document.querySelectorAll(`[data-print-state="${id}"]`).forEach((el) => {
-        el.textContent = el.tagName === 'P' ? 'Printed ' + info.count + (info.count > 1 ? ' times' : ' time') + ' \u00b7 just now' : 'Printed' + (info.count > 1 ? ' \u00d7' + info.count : '');
+        el.textContent = el.tagName === 'P' ? 'Printed ' + info.count + (info.count > 1 ? ' times' : ' time') + ' · just now' : 'Printed' + (info.count > 1 ? ' ×' + info.count : '');
         el.classList.remove('pill-warn');
       });
     }
@@ -349,40 +398,55 @@
   }
 
   function sample() {
-    return { id: '', number: '#TEST', date: Date.now() / 1000, name: '\u0623\u062d\u0645\u062f \u0645\u062d\u0645\u062f \u2014 Test', phone: '01000000000', address: '12 \u0634\u0627\u0631\u0639 \u0641\u0624\u0627\u062f\u060c \u0645\u062d\u0637\u0629 \u0627\u0644\u0631\u0645\u0644', city: 'Raml Station', governorate: 'Alexandria',
+    return { number: '#TEST', date: Date.now() / 1000, name: 'أحمد محمد — Test', phone: '01000000000', address: '12 شارع فؤاد، محطة الرمل', city: 'Raml Station', governorate: 'Alexandria',
       items: [{ quantity: 1, title: 'COZY Hoodie', size: 'L' }, { quantity: 1, title: 'COZY Sweatpants', size: 'M' }], cod: 1039, paid: false, method: 'COD', tracking: '12345678' };
   }
 
-  async function printLabels(labels, button) {
+  async function send(canvas) {
+    await link.write(settings.paper === 'receipt' ? escpos(canvas) : tspl(canvas));
+  }
+
+  // ids: order IDs to print Bosta's airway bill for; null = test label.
+  async function printLabels(ids, button) {
     if (busy) return;
     busy = true;
     const original = button?.textContent;
-    if (button) { button.disabled = true; button.textContent = 'Printing\u2026'; }
+    const show = (text) => { if (button) button.textContent = text; };
+    if (button) button.disabled = true;
+    show('Printing…');
+    const failed = [];
+    let done = 0;
     try {
-      if (settings.mode !== 'system') await connect(false); // first, while the click still counts
-      if (!labels.length) throw new Error('No orders to print.');
-      if (typeof labels[0] === 'string') {
-        const query = new URLSearchParams(labels.map((id) => ['id', id]));
-        const response = await fetch('/admin/print-labels.json?' + query, { credentials: 'same-origin' });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || 'Could not load the orders.');
-        labels = data.labels;
+      if (settings.mode !== 'system') await connect(false); // first, while the tap still counts
+      if (ids && !ids.length) throw new Error('Select the orders to print.');
+      if (!ids) {
+        const [W, H] = targetSize();
+        const canvas = draw(sample(), W, settings.paper === 'receipt' ? null : H);
+        if (settings.mode === 'system') await systemPrint([canvas]); else await send(canvas);
+        say('Test label sent.');
+        return;
       }
-      const real = labels.filter((label) => label.id);
-      if (settings.mode === 'system') {
-        if (await systemPrint(labels) && real.length) await record(real.map((l) => l.id));
-      } else {
-        let done = 0;
-        for (const label of labels) {
-          if (button) button.textContent = 'Printing ' + (done + 1) + '/' + labels.length + '\u2026';
-          const canvas = canvasFor(label);
-          await link.write(settings.paper === 'receipt' ? escpos(canvas) : tspl(canvas));
-          if (label.id) await record([label.id]);
+      const ready = [];
+      for (const [i, id] of ids.entries()) {
+        show('Label ' + (i + 1) + '/' + ids.length + '…');
+        try {
+          const response = await fetch('/admin/print-labels.json?id=' + encodeURIComponent(id), { credentials: 'same-origin' });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || 'Could not get the airway bill.');
+          const canvases = await awbCanvases(data.awb.pdf);
+          if (settings.mode === 'system') { ready.push({ id, canvases }); continue; }
+          for (const canvas of canvases) await send(canvas);
+          await record([id]);
           done++;
-          if (labels.length > 1) await sleep(400);
+          if (ids.length > 1) await sleep(500);
+        } catch (error) {
+          if (error?.name === 'NetworkError') throw error;
+          failed.push(error.message);
         }
       }
-      say(labels.length === 1 ? 'Printed ' + labels[0].number + '.' : 'Printed ' + labels.length + ' labels.');
+      if (ready.length && await systemPrint(ready.flatMap((r) => r.canvases))) { await record(ready.map((r) => r.id)); done = ready.length; }
+      if (failed.length) throw new Error((done ? 'Printed ' + done + '. ' : '') + failed.join(' '));
+      say(done === 1 ? 'Printed 1 label.' : 'Printed ' + done + ' labels.');
     } catch (error) {
       if (link && error?.name === 'NetworkError') disconnect();
       busy = false;
@@ -401,15 +465,15 @@
     const rest = event.target.closest('[data-print-unprinted]');
     if (rest) return printLabels(rest.dataset.printUnprinted.split(' ').filter(Boolean), rest);
     const selected = event.target.closest('[data-print-selected]');
-    if (selected) return printLabels([...document.querySelectorAll('[data-bosta-form] input[name="id"]:checked')].map((box) => box.value), selected);
+    if (selected) return printLabels([...document.querySelectorAll('[data-bosta-form] input[data-printable]:checked')].map((box) => box.value), selected);
   });
   // "Print selected" appears when orders are ticked.
   const selectedButton = document.querySelector('[data-print-selected]');
   document.querySelector('[data-bosta-form]')?.addEventListener('change', () => {
     if (!selectedButton) return;
-    const count = document.querySelectorAll('[data-bosta-form] input[name="id"]:checked').length;
+    const count = document.querySelectorAll('[data-bosta-form] input[data-printable]:checked').length;
     selectedButton.hidden = count === 0;
-    selectedButton.textContent = 'Print ' + count + ' selected';
+    selectedButton.textContent = count === 1 ? 'Print label' : 'Print ' + count + ' labels';
   });
 
   // Reconnect a USB printer chosen before (Bluetooth reconnects on the first print).
