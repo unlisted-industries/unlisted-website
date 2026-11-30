@@ -13,6 +13,9 @@ export async function ensurePrints(db) {
     count INTEGER NOT NULL DEFAULT 0 CHECK (count >= 0),
     first_at INTEGER NOT NULL DEFAULT (unixepoch()),
     last_at INTEGER NOT NULL DEFAULT (unixepoch()))`).run();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS order_packing (
+    order_id TEXT PRIMARY KEY REFERENCES orders(id),
+    stuck_at INTEGER NOT NULL DEFAULT (unixepoch()))`).run();
   ready.add(db);
 }
 
@@ -36,7 +39,19 @@ export async function printStatus(db, ids) {
     const count = Math.max(Number(d.awbPrintCount) || 1, mine?.count ?? 0);
     status[row.order_id] = { count, last: Math.max(Math.floor(at / 1000), mine?.last ?? 0) };
   }
+  const stuck = await all(db.prepare(`SELECT order_id, stuck_at FROM order_packing WHERE order_id IN (${marks})`).bind(...valid));
+  for (const row of stuck) status[row.order_id] = { count: 0, last: 0, ...status[row.order_id], stuck: row.stuck_at };
   return status;
+}
+
+// Ticked when the label is stuck on the parcel; unticked to undo.
+export async function markStuck(db, id, on) {
+  await ensurePrints(db);
+  const [valid] = validIds([id]);
+  if (!valid) return {};
+  if (on) await db.prepare(`INSERT INTO order_packing (order_id) SELECT id FROM orders WHERE id=? ON CONFLICT(order_id) DO NOTHING`).bind(valid).run();
+  else await db.prepare('DELETE FROM order_packing WHERE order_id=?').bind(valid).run();
+  return printStatus(db, [valid]);
 }
 
 export async function recordPrints(db, ids) {

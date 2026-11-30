@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { currentUser } from '../../lib/auth.js';
 import { formData } from '../../lib/http.js';
-import { bostaAirwayBill, labelData, recordPrints } from '../../lib/order-prints.js';
+import { bostaAirwayBill, labelData, markStuck, recordPrints } from '../../lib/order-prints.js';
 
 const headers = { 'Cache-Control': 'private, no-store' };
 const denied = () => Response.json({ error: 'Sign in to your workspace.' }, { status: 401, headers });
@@ -24,6 +24,7 @@ export async function POST(context) {
   if (!await currentUser(env, context, 'admin')) return denied();
   try {
     const form = await formData(context.request);
+    if (form.get('op') === 'stuck') return Response.json({ printed: await markStuck(env.DB, String(form.get('id') ?? ''), form.get('on') === '1') }, { headers });
     return Response.json({ printed: await recordPrints(env.DB, form.getAll('id')) }, { headers });
   } catch (error) {
     return Response.json({ error: error?.message || 'Could not record the print.' }, { status: error?.status || 400, headers });
