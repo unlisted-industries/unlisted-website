@@ -35,6 +35,16 @@ export async function printStatus(db, ids) {
   return status;
 }
 
+// The owner can tick or untick "Printed" by hand when the automatic status is wrong.
+export async function markPrinted(db, id, on) {
+  await ensurePrints(db);
+  const [valid] = validIds([id]);
+  if (!valid) return {};
+  if (on) await db.prepare(`INSERT INTO order_prints (order_id, count) SELECT id, 1 FROM orders WHERE id=? ON CONFLICT(order_id) DO NOTHING`).bind(valid).run();
+  else await db.prepare('DELETE FROM order_prints WHERE order_id=?').bind(valid).run();
+  return printStatus(db, [valid]);
+}
+
 // Ticked when the label is stuck on the parcel; unticked to undo.
 export async function markStuck(db, id, on) {
   await ensurePrints(db);

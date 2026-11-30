@@ -638,15 +638,34 @@
     return window.confirm('Did the label' + (canvases.length > 1 ? 's' : '') + ' print correctly? Press OK to mark ' + (canvases.length > 1 ? 'them' : 'it') + ' as printed.');
   }
 
-  // "Stuck" tick: the label is on the package.
+  // Ticks set by hand: "Printed" (the label came out) and "Stuck" (the label is on the package).
+  const showPrinted = (id, on, count) => {
+    document.querySelectorAll(`[data-printed="${id}"]`).forEach((box) => { box.checked = on; });
+    document.querySelectorAll(`p[data-print-state="${id}"]`).forEach((el) => {
+      el.textContent = on ? 'Printed' + (count > 1 ? ' ' + count + ' times' : '') + ' \u00b7 just now' : 'Not printed yet';
+    });
+    const rest = document.querySelector('[data-print-unprinted]');
+    if (rest) {
+      const list = rest.dataset.printUnprinted.split(' ').filter((x) => x && x !== id);
+      if (!on) list.push(id);
+      rest.dataset.printUnprinted = list.join(' ');
+      rest.textContent = 'Print ' + list.length + ' not printed';
+      rest.hidden = list.length === 0;
+    }
+  };
   document.addEventListener('change', async (event) => {
-    const box = event.target.closest?.('[data-stuck]');
+    const box = event.target.closest?.('[data-stuck], [data-printed]');
     if (!box) return;
+    const op = 'printed' in box.dataset ? 'printed' : 'stuck';
+    const id = box.dataset[op];
     box.disabled = true;
     try {
-      const body = new URLSearchParams({ op: 'stuck', id: box.dataset.stuck, on: box.checked ? '1' : '0' });
+      const body = new URLSearchParams({ op, id, on: box.checked ? '1' : '0' });
       const response = await fetch('/admin/print-labels.json', { method: 'POST', body, credentials: 'same-origin' });
+      const data = await response.json();
       if (!response.ok) throw new Error();
+      if (op === 'printed') showPrinted(id, box.checked, data.printed?.[id]?.count || 0);
+      else document.querySelectorAll(`[data-stuck="${id}"]`).forEach((b) => { b.checked = box.checked; });
     } catch { box.checked = !box.checked; window.alert('Could not save. Check the connection and try again.'); }
     box.disabled = false;
   });
@@ -657,19 +676,7 @@
     const response = await fetch('/admin/print-labels.json', { method: 'POST', body, credentials: 'same-origin' });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Printed, but the count was not saved.');
-    for (const [id, info] of Object.entries(data.printed || {})) {
-      document.querySelectorAll(`[data-print-state="${id}"]`).forEach((el) => {
-        el.textContent = el.tagName === 'P' ? 'Printed ' + info.count + (info.count > 1 ? ' times' : ' time') + ' \u00b7 just now' : '\u2713 Printed' + (info.count > 1 ? ' \u00d7' + info.count : '');
-        el.classList.remove('pill-warn');
-      });
-    }
-    const rest = document.querySelector('[data-print-unprinted]');
-    if (rest) {
-      const left = rest.dataset.printUnprinted.split(' ').filter((id) => id && !data.printed?.[id]);
-      rest.dataset.printUnprinted = left.join(' ');
-      rest.textContent = 'Print ' + left.length + ' not printed';
-      rest.hidden = left.length === 0;
-    }
+    for (const [id, info] of Object.entries(data.printed || {})) showPrinted(id, true, info.count);
   }
 
   function sample() {
@@ -766,7 +773,7 @@
 
   const go = (ids) => { if (safariOnIphone && ids?.length) { location.href = bluefyLink(ids); return true; } return false; };
   // One label per order: orders already printed are only printed again after a yes.
-  const alreadyPrinted = (id) => [...document.querySelectorAll(`[data-print-state="${id}"]`)].some((el) => /Printed/.test(el.textContent) && !/Not printed/.test(el.textContent));
+  const alreadyPrinted = (id) => [...document.querySelectorAll(`[data-printed="${id}"]`)].some((box) => box.checked);
   const confirmReprint = (ids) => {
     const again = ids.filter(alreadyPrinted);
     if (!again.length) return ids;
