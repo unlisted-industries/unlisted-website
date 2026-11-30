@@ -25,7 +25,7 @@
   const ua = navigator.userAgent;
   const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
   const inApp = /FBAN|FBAV|Instagram|Telegram|WhatsApp|; wv\)|Line\//.test(ua);
-  let settings = { mode: navigator.bluetooth || ios ? 'bluetooth' : 'system', paper: 'label', width: 75, height: 124, name: '', id: '', v: SIZE_VERSION };
+  let settings = { mode: navigator.bluetooth || ios ? 'bluetooth' : 'system', paper: 'label', width: 75, height: 124, shift: 2.5, name: '', id: '', v: SIZE_VERSION };
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
     if (saved.v !== SIZE_VERSION) { delete saved.width; delete saved.height; delete saved.paper; }
@@ -76,11 +76,13 @@
       : settings.mode === 'bluetooth' && !navigator.bluetooth ? noBluetooth()
       : link ? 'Connected: ' + link.name + '.' : settings.name ? settings.name + ' \u2014 will reconnect when you print.' : 'Not connected.');
   };
-  for (const name of ['mode', 'paper', 'width', 'height']) {
+  for (const name of ['mode', 'paper', 'width', 'height', 'shift']) {
+    if (!form.elements[name]) continue;
     form.elements[name].value = settings[name];
     form.elements[name].addEventListener('change', () => {
       const value = form.elements[name].value;
-      settings[name] = name === 'width' || name === 'height' ? Math.min(Number(form.elements[name].max), Math.max(Number(form.elements[name].min), Number(value) || settings[name])) : value;
+      const num = value === '' || Number.isNaN(Number(value)) ? settings[name] : Number(value);
+      settings[name] = name === 'width' || name === 'height' || name === 'shift' ? Math.min(Number(form.elements[name].max), Math.max(Number(form.elements[name].min), num)) : value;
       if (name === 'mode') { disconnect(); settings.name = ''; settings.id = ''; }
       save(); refresh();
     });
@@ -131,7 +133,7 @@
       for (const [i, channel] of channels.entries()) {
         say('Checking ' + (i + 1) + ' of ' + channels.length + '…');
         try {
-          await channel.write(ascii(`\r\nSIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nTEXT 100,100,"3",0,4,4,"${i + 1}"\r\nPRINT 1,1\r\n`));
+          await channel.write(ascii(`SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nSET REPRINT OFF\r\nDIRECTION 1\r\nCLS\r\nTEXT 100,100,"3",0,4,4,"${i + 1}"\r\nPRINT 1,1\r\n`));
           await sleep(2500);
         } catch {}
       }
@@ -192,7 +194,10 @@
     const filters = [...['XP', 'Xp', 'xp', 'Xprinter', 'XPRINTER', 'Printer', 'PRINTER', 'P328', 'P3', '4B', '4b', '4BARCODE'].map((namePrefix) => ({ namePrefix })),
       ...BLE_SERVICES.map((id) => ({ services: [id] }))];
     device ??= await navigator.bluetooth.requestDevice(showAll ? { acceptAllDevices: true, optionalServices: BLE_SERVICES } : { filters, optionalServices: BLE_SERVICES });
-    server ??= await device.gatt.connect();
+    if (!server) {
+      try { server = await device.gatt.connect(); }
+      catch { await sleep(800); server = await device.gatt.connect(); }
+    }
     // Some iPhone Bluetooth browsers (Bluefy) only answer lookups by service ID.
     let services = [];
     try { services = await server.getPrimaryServices(); } catch {}
@@ -251,12 +256,11 @@
           const sync = !fast || (confirm && n % 8 === 7);
           if (sync) {
             try {
-              if (typeof char.writeValueWithResponse === 'function' && p.write) await withTimeout(char.writeValueWithResponse(part), 4000);
-              else await withTimeout(char.writeValue(part), 4000);
+              if (typeof char.writeValueWithResponse === 'function' && p.write) await withTimeout(char.writeValueWithResponse(part), 8000);
+              else await withTimeout(char.writeValue(part), 8000);
             } catch (error) {
               if (!fast || error?.name !== 'TimeoutError') throw error;
-              confirm = false; // the printer never confirms: pace the pieces instead
-              await char.writeValueWithoutResponse(part);
+              confirm = false; // no receipt in time: the piece went out, pace the rest instead (never resend: no double prints)
             }
           } else {
             await char.writeValueWithoutResponse(part);
@@ -282,7 +286,7 @@
         heard.length = 0;
         const send = writer(w.c, 20);
         try {
-          await send(ascii20('\r\n'));
+          // No empty lines: some printers treat a blank line as "print the last label again".
           await send(Uint8Array.of(0x1b, 0x21, 0x3f)); // TSPL: status
           await send(ascii20('~!T\r\n')); // TSPL: model name
         } catch { continue; }
@@ -292,11 +296,10 @@
       if (chosen) {
         // One 180-byte write: if the printer still answers, big pieces arrive whole.
         heard.length = 0;
-        const big = new Uint8Array(180).fill(0x0a);
-        big.set(ascii20('~!T\r\n'), 175);
+        const big = ascii20('~!T\r\n'.repeat(36));
         try { await writer(chosen.c, 180)(big); } catch {}
-        await sleep(900);
-        if (heard.length) size = 180;
+        await sleep(1200);
+        if (heard.reduce((n, h) => n + h.bytes.length, 0) >= 150) size = 180;
         settings.ble = { key, channel: chosen.uuid, size, answer: answer.slice(0, 60) };
         save();
       } else {
@@ -503,7 +506,8 @@
       if (out[y * row + x] === 0xff) continue;
       if (y < top) top = y; if (y > bottom) bottom = y; if (x < left) left = x; if (x > right) right = x;
     }
-    const head = `SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nREFERENCE 0,0\r\nDENSITY 10\r\nCLS\r\n`;
+    // One label per print: reprinting after a sensor error is switched off.
+    const head = `SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nSET REPRINT OFF\r\nDIRECTION 1\r\nREFERENCE 0,0\r\nDENSITY 10\r\nCLS\r\n`;
     if (bottom < 0) return ascii(head + 'PRINT 1,1\r\n');
     const w = right - left + 1, h = bottom - top + 1;
     const box = new Uint8Array(w * h);
@@ -521,7 +525,10 @@
     return join(parts);
   }
 
-  const targetSize = () => [direct() ? Math.min(MAX_DOTS, settings.width * DOTS_PER_MM) : settings.width * DOTS_PER_MM, settings.height * DOTS_PER_MM];
+  // The printer's first dot sits a little inside the label's left edge (about 2.5 mm on the
+  // 4B-2023PA), so the image is made that much narrower and starts at the printer's first dot.
+  const shiftDots = () => (direct() ? Math.round((Number(settings.shift) || 0) * DOTS_PER_MM) : 0);
+  const targetSize = () => [direct() ? Math.min(MAX_DOTS, settings.width * DOTS_PER_MM) - shiftDots() : settings.width * DOTS_PER_MM, settings.height * DOTS_PER_MM];
 
   // Bosta's airway bill: render the PDF, trim the white border, and fit it to the label.
   let pdfjs = null;
@@ -559,19 +566,21 @@
     }
     if (x1 < 0) return null;
     const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+    // Cut out the bill (turned upright if the page is landscape).
+    const piece = document.createElement('canvas');
+    piece.width = turn ? ch : cw; piece.height = turn ? cw : ch;
+    const pctx = piece.getContext('2d');
+    if (turn) { pctx.translate(ch, 0); pctx.rotate(Math.PI / 2); }
+    pctx.drawImage(src, x0, y0, cw, ch, 0, 0, cw, ch);
+    // Stretch it over the whole label: full width and full height, small edges.
     const [W, H] = targetSize();
-    const margin = 8;
-    // A landscape bill (turn) is rotated to fill the tall label.
-    const [fw, fh] = turn ? [ch, cw] : [cw, ch];
-    const scale = Math.min((W - margin * 2) / fw, (H - margin * 2) / fh);
+    const left = direct() ? 0 : 12, right = 12, top = 20, bottom = 20;
     const canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H;
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
     ctx.imageSmoothingQuality = 'high';
-    ctx.translate(W / 2, H / 2);
-    if (turn) ctx.rotate(Math.PI / 2);
-    ctx.drawImage(src, x0, y0, cw, ch, -cw * scale / 2, -ch * scale / 2, cw * scale, ch * scale);
+    ctx.drawImage(piece, 0, 0, piece.width, piece.height, left, top, W - left - right, H - top - bottom);
     return canvas;
   }
 
