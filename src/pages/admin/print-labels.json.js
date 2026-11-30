@@ -24,6 +24,14 @@ export async function POST(context) {
   if (!await currentUser(env, context, 'admin')) return denied();
   try {
     const form = await formData(context.request);
+    if (form.get('op') === 'log') {
+      await env.DB.prepare(`CREATE TABLE IF NOT EXISTS printer_log (at INTEGER NOT NULL DEFAULT (unixepoch()), event TEXT NOT NULL, detail TEXT NOT NULL)`).run();
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO printer_log (event, detail) VALUES (?, ?)').bind(String(form.get('event') ?? '').slice(0, 40), String(form.get('detail') ?? '').slice(0, 3000)),
+        env.DB.prepare('DELETE FROM printer_log WHERE at < unixepoch() - 14*86400'),
+      ]);
+      return Response.json({ ok: true }, { headers });
+    }
     if (form.get('op') === 'stuck') return Response.json({ printed: await markStuck(env.DB, String(form.get('id') ?? ''), form.get('on') === '1') }, { headers });
     return Response.json({ printed: await recordPrints(env.DB, form.getAll('id')) }, { headers });
   } catch (error) {

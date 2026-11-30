@@ -119,6 +119,13 @@
     link = null;
   }
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // Sends printer details to the dashboard log so problems on the phone can be checked later.
+  const report = (event, detail) => {
+    try {
+      const body = new URLSearchParams({ op: 'log', event, detail: JSON.stringify({ ...detail, ua: navigator.userAgent, mode: settings.mode, paper: settings.paper }).slice(0, 3000) });
+      fetch('/admin/print-labels.json', { method: 'POST', body, credentials: 'same-origin' }).catch(() => {});
+    } catch {}
+  };
 
   async function connect(choose) {
     if (link) return link;
@@ -146,12 +153,28 @@
     let services = [];
     try { services = await server.getPrimaryServices(); } catch {}
     if (!services.length) for (const id of BLE_SERVICES) { try { services.push(await server.getPrimaryService(id)); } catch {} }
+    // Pick the printer's data channel. Standard services (device name, battery...) are
+    // writable too, and writing labels there prints nothing, so they are skipped.
+    const PRINT_CHARS = ['00002af1-0000-1000-8000-00805f9b34fb', 'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f',
+      '49535343-8841-43f4-a8d4-ecbe34729bb3', '0000ff02-0000-1000-8000-00805f9b34fb', '0000ffe1-0000-1000-8000-00805f9b34fb',
+      '0000ae01-0000-1000-8000-00805f9b34fb', '0000ff82-0000-1000-8000-00805f9b34fb', '0000ffb2-0000-1000-8000-00805f9b34fb'];
+    const STANDARD = /^0000(1800|1801|180a|180f|1805|180d|1812)-/i;
+    const found = [];
     for (const service of services) {
+      if (STANDARD.test(service.uuid || '')) continue;
       let chars = [];
       try { chars = await service.getCharacteristics(); } catch { continue; }
-      target = chars.find((c) => c.properties.writeWithoutResponse) ?? chars.find((c) => c.properties.write) ?? null;
-      if (target) break;
+      for (const c of chars) if (c.properties.write || c.properties.writeWithoutResponse) found.push({ c, service: service.uuid || '' });
     }
+    const rank = ({ c, service }) => {
+      const known = PRINT_CHARS.indexOf(String(c.uuid).toLowerCase());
+      if (known >= 0) return known;
+      if (BLE_SERVICES.includes(String(service).toLowerCase())) return 20;
+      return 40 + (c.properties.writeWithoutResponse ? 0 : 1);
+    };
+    found.sort((a, b) => rank(a) - rank(b));
+    target = found[0]?.c ?? null;
+    report('connect', { name: device.name, services: services.map((x) => x.uuid), chars: found.map(({ c, service }) => service + '/' + c.uuid + (c.properties.writeWithoutResponse ? ':wnr' : '') + (c.properties.write ? ':w' : '')), chosen: target?.uuid });
     if (!target) { device.gatt.disconnect(); throw new Error('This Bluetooth device is not a supported printer. Pick the Xprinter (often "XP-P328B" or "Printer001").'); }
     let size = 180;
     const fast = target.properties.writeWithoutResponse;
@@ -511,7 +534,9 @@
           if (!response.ok) throw new Error(data.error || 'Could not get the airway bill.');
           const canvases = await awbCanvases(data.awb.pdf);
           if (!direct()) { ready.push({ id, number: data.awb.number, canvases }); continue; }
+          const started = Date.now();
           for (const canvas of canvases) await send(canvas);
+          report('printed', { order: data.awb.number, pages: canvases.length, ms: Date.now() - started, size: canvases[0] && [canvases[0].width, canvases[0].height] });
           await record([id]);
           done++;
           if (ids.length > 1) await sleep(500);
@@ -524,6 +549,7 @@
       if (failed.length) throw new Error((done ? 'Printed ' + done + '. ' : '') + failed.join(' '));
       say(done === 1 ? 'Printed 1 label.' : 'Printed ' + done + ' labels.');
     } catch (error) {
+      report('error', { message: String(error?.message || error), name: error?.name });
       if (link && error?.name === 'NetworkError') disconnect();
       busy = false;
       refresh();
