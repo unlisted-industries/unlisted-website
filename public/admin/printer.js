@@ -10,7 +10,7 @@
   const statusLine = dialog.querySelector('[data-printer-status]');
   const KEY = 'unlisted-printer';
   const DOTS_PER_MM = 8; // 203 dpi
-  const MAX_DOTS = 576; // 72 mm print head
+  const MAX_DOTS = 832; // up to a 104 mm (4 inch) print head
   const BLE_SERVICES = [
     '000018f0-0000-1000-8000-00805f9b34fb', 'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
     '49535343-fe7d-4ae5-8fa9-9fafd205e455', '0000ff00-0000-1000-8000-00805f9b34fb',
@@ -113,8 +113,8 @@
   });
   dialog.querySelector('[data-printer-test]').addEventListener('click', (event) => printLabels(null, event.currentTarget));
 
-  // Printer check: each possible channel prints a small code ("2A" = channel 2, label mode;
-  // "2B" = channel 2, receipt mode). Typing the code that came out saves the right setting.
+  // Printer check: each Bluetooth channel prints its number. Typing the number that came out
+  // saves that channel. Small pieces are used, so it works with any phone/printer pairing.
   const check = dialog.querySelector('[data-printer-check]');
   const checkForm = dialog.querySelector('[data-printer-check-form]');
   check?.addEventListener('click', async () => {
@@ -124,37 +124,36 @@
     try {
       if (settings.mode !== 'bluetooth') throw new Error('The printer check is for Bluetooth.');
       disconnect();
-      await connect(false);
-      const channels = link.channels.slice(0, 6);
+      delete settings.ble; save();
+      say('Connecting…');
+      await connect(true);
+      const channels = link.channels.slice(0, 7);
       for (const [i, channel] of channels.entries()) {
-        say('Checking ' + (i + 1) + ' of ' + channels.length + '\u2026');
-        const n = i + 1;
+        say('Checking ' + (i + 1) + ' of ' + channels.length + '…');
         try {
-          await channel.write(ascii(`SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nTEXT 80,80,"3",0,3,3,"TEST ${n}A"\r\nPRINT 1,1\r\n`));
-          await sleep(1500);
-          await channel.write(join([Uint8Array.of(0x1b, 0x40, 0x1d, 0x21, 0x11), ascii(`TEST ${n}B\n\n\n`)]));
-          await sleep(1500);
+          await channel.write(ascii(`\r\nSIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nTEXT 100,100,"3",0,4,4,"${i + 1}"\r\nPRINT 1,1\r\n`));
+          await sleep(2500);
         } catch {}
       }
       checkForm.hidden = false;
       checkForm.dataset.channels = channels.map((c) => c.uuid).join(' ');
-      report('check', { channels: channels.map((c) => c.uuid) });
+      report('check', { channels: channels.map((c) => c.uuid), replies: link.replies?.() || '' });
     } catch (error) { message = problem(error); }
     busy = false; check.disabled = false;
     refresh();
-    say(message || 'Done. Type the code that printed (like 2A), then Save.', Boolean(message));
+    say(message || 'Done. Type the number that printed, then Save.', Boolean(message));
   });
   checkForm?.addEventListener('submit', (event) => {
     event.preventDefault();
-    const code = String(checkForm.elements.code.value || '').trim().toUpperCase();
-    const match = /^(\d)\s*([AB])$/.exec(code);
+    const code = String(checkForm.elements.code.value || '').trim();
     const list = (checkForm.dataset.channels || '').split(' ');
-    if (!match || !list[Number(match[1]) - 1]) return say('Type the code exactly as printed, like 2A.', true);
-    settings.channel = list[Number(match[1]) - 1];
-    settings.paper = match[2] === 'A' ? 'label' : 'receipt';
+    const pick = list[Number(code) - 1];
+    if (!/^\d$/.test(code) || !pick) return say('Type the number exactly as printed, like 2.', true);
+    settings.ble = { key: link ? (link.device?.name || '') + '|' + link.id : '', channel: pick, size: 20, answer: 'chosen in check' };
+    settings.paper = 'label';
     form.elements.paper.value = settings.paper;
     save(); disconnect(); checkForm.hidden = true;
-    report('check-saved', { code, channel: settings.channel, paper: settings.paper });
+    report('check-saved', { code, channel: pick });
     refresh();
     say('Saved. Print your label now.');
   });
@@ -189,65 +188,139 @@
     }
     let server = null;
     if (device) { try { server = await device.gatt.connect(); } catch { device = null; } }
-    // Only show printers: Xprinter names (XP-P328B, Xprinter..., Printer001) or printer services.
-    const filters = [...['XP', 'Xp', 'xp', 'Xprinter', 'XPRINTER', 'Printer', 'PRINTER', 'P328', 'P3'].map((namePrefix) => ({ namePrefix })),
+    // Only show printers: Xprinter / 4Barcode names or printer services.
+    const filters = [...['XP', 'Xp', 'xp', 'Xprinter', 'XPRINTER', 'Printer', 'PRINTER', 'P328', 'P3', '4B', '4b', '4BARCODE'].map((namePrefix) => ({ namePrefix })),
       ...BLE_SERVICES.map((id) => ({ services: [id] }))];
     device ??= await navigator.bluetooth.requestDevice(showAll ? { acceptAllDevices: true, optionalServices: BLE_SERVICES } : { filters, optionalServices: BLE_SERVICES });
     server ??= await device.gatt.connect();
-    let target = null;
     // Some iPhone Bluetooth browsers (Bluefy) only answer lookups by service ID.
     let services = [];
     try { services = await server.getPrimaryServices(); } catch {}
     if (!services.length) for (const id of BLE_SERVICES) { try { services.push(await server.getPrimaryService(id)); } catch {} }
-    // Pick the printer's data channel. Standard services (device name, battery...) are
-    // writable too, and writing labels there prints nothing, so they are skipped.
-    // Bluefy reports short IDs ("2AF1"); compare full lower-case forms.
+    // Bluefy reports short IDs ("2AF1"); compare full lower-case forms. Standard services
+    // (device name, battery...) are skipped: writing labels there prints nothing.
     const full = (id) => { const v = String(id || '').toLowerCase(); return /^[0-9a-f]{4}$/.test(v) ? '0000' + v + '-0000-1000-8000-00805f9b34fb' : v; };
-    const PRINT_CHARS = ['00002af1', '0000ff02', '0000eee1', '49535343-8841', 'bef8d6c9', '0000ffe1', '0000ae01', '0000ff82', '0000ffb2'];
+    const PRINT_CHARS = ['00002af1', '0000ff02', '49535343-8841', 'bef8d6c9', '0000eee1', '0000ffe1', '0000ae01', '0000ff82', '0000ffb2'];
     const STANDARD = /^0000(1800|1801|180a|180f|1805|180d|1812)-/;
-    const found = [];
+    const writable = [], notifiers = [], seen = [];
     for (const service of services) {
-      if (STANDARD.test(full(service.uuid))) continue;
+      const sid = full(service.uuid);
+      if (STANDARD.test(sid)) continue;
       let chars = [];
       try { chars = await service.getCharacteristics(); } catch { continue; }
-      for (const c of chars) if (c.properties.write || c.properties.writeWithoutResponse) found.push({ c, uuid: full(c.uuid), service: full(service.uuid) });
+      for (const c of chars) {
+        const p = c.properties || {};
+        const uuid = full(c.uuid);
+        seen.push(sid.slice(4, 8) + '/' + uuid.slice(0, 8) + ':' + ['write', 'writeWithoutResponse', 'notify', 'indicate', 'read'].filter((k) => p[k]).map((k) => ({ write: 'w', writeWithoutResponse: 'wnr', notify: 'n', indicate: 'i', read: 'r' })[k]).join(','));
+        if (p.write || p.writeWithoutResponse) writable.push({ c, uuid, service: sid });
+        if (p.notify || p.indicate) notifiers.push({ c, uuid });
+      }
     }
     const rank = ({ c, uuid, service }) => {
-      if (settings.channel && uuid === settings.channel) return -1; // chosen in the printer check
-      const known = PRINT_CHARS.findIndex((p) => uuid.startsWith(p));
+      const known = PRINT_CHARS.findIndex((x) => uuid.startsWith(x));
       if (known >= 0) return known;
       if (BLE_SERVICES.includes(service)) return 20;
-      return 40 + (c.properties.write ? 0 : 1);
+      return 40 + (c.properties.writeWithoutResponse ? 0 : 1);
     };
-    found.sort((a, b) => rank(a) - rank(b));
-    target = found[0]?.c ?? null;
-    report('connect', { name: device.name, chars: found.map(({ uuid, service, c }) => service.slice(4, 8) + '/' + uuid + (c.properties.writeWithoutResponse ? ':wnr' : '') + (c.properties.write ? ':w' : '')), chosen: full(target?.uuid), saved: settings.channel || '' });
-    if (!target) { device.gatt.disconnect(); throw new Error('This Bluetooth device is not a supported printer.'); }
-    // Writes wait for the printer to confirm each piece when it can, so nothing is dropped.
-    const writer = (char) => {
-      let size = 180;
-      return async (bytes) => {
-        for (let at = 0; at < bytes.length;) {
+    writable.sort((a, b) => rank(a) - rank(b));
+    if (!writable.length) { device.gatt.disconnect(); throw new Error('This Bluetooth device is not a supported printer.'); }
+
+    // Replies from the printer (status, model name) arrive on its notify channels.
+    const heard = [];
+    for (const { c, uuid } of notifiers) {
+      try {
+        c.addEventListener('characteristicvaluechanged', (event) => {
+          const v = event.target.value;
+          heard.push({ uuid, bytes: new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice() });
+        });
+        await withTimeout(c.startNotifications(), 2000);
+      } catch {}
+    }
+
+    // Writer: BLE packets can carry only 20 bytes unless the phone and printer agreed on more,
+    // and bigger writes are silently dropped on iPhone. Pieces are sent without waiting, and every
+    // few pieces one write waits for the printer's receipt so nothing overflows.
+    const writer = (char, size) => {
+      const p = char.properties || {};
+      const fast = p.writeWithoutResponse && typeof char.writeValueWithoutResponse === 'function';
+      let confirm = Boolean(p.write);
+      return async (bytes, progress) => {
+        let n = 0;
+        for (let at = 0; at < bytes.length; n++) {
           const part = bytes.subarray(at, at + size);
-          try {
-            if (char.properties.write && char.writeValueWithResponse) await char.writeValueWithResponse(part);
-            else if (char.properties.writeWithoutResponse && char.writeValueWithoutResponse) { await char.writeValueWithoutResponse(part); await sleep(20); }
-            else await char.writeValue(part);
-            at += part.length;
-          } catch (error) {
-            if (size > 20) { size = 20; continue; }
-            throw error;
+          const sync = !fast || (confirm && n % 8 === 7);
+          if (sync) {
+            try {
+              if (typeof char.writeValueWithResponse === 'function' && p.write) await withTimeout(char.writeValueWithResponse(part), 4000);
+              else await withTimeout(char.writeValue(part), 4000);
+            } catch (error) {
+              if (!fast || error?.name !== 'TimeoutError') throw error;
+              confirm = false; // the printer never confirms: pace the pieces instead
+              await char.writeValueWithoutResponse(part);
+            }
+          } else {
+            await char.writeValueWithoutResponse(part);
+            if (!confirm && n % 4 === 3) await sleep(size > 20 ? 30 : 12);
           }
+          at += part.length;
+          if (progress && n % 16 === 0) progress(at / bytes.length);
         }
+        progress?.(1);
       };
     };
+
+    // Find the channel the printer listens on and how big a piece may be: ask the printer for
+    // its status and model on each channel, and keep the one that answers.
+    const key = (device.name || '') + '|' + device.id;
+    let chosen = null, size = 20, answer = '';
+    const cached = settings.ble && settings.ble.key === key ? writable.find((w) => w.uuid === settings.ble.channel) : null;
+    const ascii20 = (text) => new TextEncoder().encode(text);
+    const replyText = () => heard.map((h) => Array.from(h.bytes, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '<' + b.toString(16).padStart(2, '0') + '>')).join('')).join(' | ');
+    if (cached) { chosen = cached; size = settings.ble.size || 20; }
+    else {
+      for (const w of writable.slice(0, 7)) {
+        heard.length = 0;
+        const send = writer(w.c, 20);
+        try {
+          await send(ascii20('\r\n'));
+          await send(Uint8Array.of(0x1b, 0x21, 0x3f)); // TSPL: status
+          await send(ascii20('~!T\r\n')); // TSPL: model name
+        } catch { continue; }
+        await sleep(900);
+        if (heard.length) { chosen = w; answer = replyText(); break; }
+      }
+      if (chosen) {
+        // One 180-byte write: if the printer still answers, big pieces arrive whole.
+        heard.length = 0;
+        const big = new Uint8Array(180).fill(0x0a);
+        big.set(ascii20('~!T\r\n'), 175);
+        try { await writer(chosen.c, 180)(big); } catch {}
+        await sleep(900);
+        if (heard.length) size = 180;
+        settings.ble = { key, channel: chosen.uuid, size, answer: answer.slice(0, 60) };
+        save();
+      } else {
+        chosen = (settings.channel && writable.find((w) => w.uuid === settings.channel)) || writable[0];
+      }
+    }
+    report('connect', { name: device.name, chars: seen, chosen: chosen.uuid, size, answered: answer || (cached ? 'cached' : 'no reply'), from: cached ? 'saved' : 'probe' });
+
     device.addEventListener('gattserverdisconnected', () => { if (link?.device === device) { link = null; refresh(); } }, { once: true });
     return {
       kind: 'bluetooth', device, id: device.id, name: device.name || 'Bluetooth printer',
-      write: writer(target),
-      channels: found.map(({ c, uuid }) => ({ uuid, write: writer(c) })),
+      size,
+      write: writer(chosen.c, size),
+      replies() { const text = replyText(); heard.length = 0; return text; },
+      channels: writable.map(({ c, uuid }) => ({ uuid, write: writer(c, 20) })),
       close() { device.gatt.disconnect(); },
     };
+  }
+  function withTimeout(promise, ms) {
+    let timer;
+    return Promise.race([
+      Promise.resolve(promise).finally(() => clearTimeout(timer)),
+      new Promise((_, reject) => { timer = setTimeout(() => { const e = new Error('The printer did not answer.'); e.name = 'TimeoutError'; reject(e); }, ms); }),
+    ]);
   }
 
   async function usb(choose) {
@@ -424,10 +497,18 @@
 
   function tspl(canvas) {
     const { out, row, height } = bits(canvas, false); // TSPL: 0 = print
-    return join([
-      ascii(`SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nREFERENCE 0,0\r\nDENSITY 10\r\nCLS\r\nBITMAP 0,0,${row},${height},0,`),
-      out, ascii('\r\nPRINT 1,1\r\n'),
-    ]);
+    // Send only the part of the label that has ink: less to send over Bluetooth.
+    let top = height, bottom = -1, left = row, right = -1;
+    for (let y = 0; y < height; y++) for (let x = 0; x < row; x++) {
+      if (out[y * row + x] === 0xff) continue;
+      if (y < top) top = y; if (y > bottom) bottom = y; if (x < left) left = x; if (x > right) right = x;
+    }
+    const head = `SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nREFERENCE 0,0\r\nDENSITY 10\r\nCLS\r\n`;
+    if (bottom < 0) return ascii(head + 'PRINT 1,1\r\n');
+    const w = right - left + 1, h = bottom - top + 1;
+    const box = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) box.set(out.subarray((top + y) * row + left, (top + y) * row + left + w), y * w);
+    return join([ascii(head + `BITMAP ${left * 8},${top},${w},${h},0,`), box, ascii('\r\nPRINT 1,1\r\n')]);
   }
   function escpos(canvas) {
     const { out, row, height } = bits(canvas, true); // ESC/POS: 1 = print
@@ -551,8 +632,10 @@
       items: [{ quantity: 1, title: 'COZY Hoodie', size: 'L' }, { quantity: 1, title: 'COZY Sweatpants', size: 'M' }], cod: 1039, paid: false, method: 'COD', tracking: '12345678' };
   }
 
-  async function send(canvas) {
-    await link.write(settings.paper === 'receipt' ? escpos(canvas) : tspl(canvas));
+  async function send(canvas, progress) {
+    const bytes = settings.paper === 'receipt' ? escpos(canvas) : tspl(canvas);
+    await link.write(bytes, progress);
+    return bytes.length;
   }
 
   // ids: order IDs to print Bosta's airway bill for; null = test label.
@@ -566,13 +649,18 @@
     const failed = [];
     let done = 0;
     try {
-      if (direct()) await connect(false); // first, while the tap still counts
+      if (direct()) { show('Connecting\u2026'); await connect(false); } // first, while the tap still counts
       if (ids && !ids.length) throw new Error('Select the orders to print.');
       if (!ids) {
         const [W, H] = targetSize();
         const canvas = draw(sample(), W, settings.paper === 'receipt' ? null : H);
         if (settings.mode === 'system') await systemPrint([canvas]);
-        else await send(canvas);
+        else {
+          const started = Date.now();
+          const sent = await send(canvas, (f) => show('Sending ' + Math.round(f * 100) + '%'));
+          await sleep(1200);
+          report('test', { bytes: sent, piece: link.size, ms: Date.now() - started, replies: link.replies?.() || '' });
+        }
         say('Test label sent.');
         return;
       }
@@ -586,8 +674,10 @@
           const canvases = await awbCanvases(data.awb.pdf);
           if (!direct()) { ready.push({ id, number: data.awb.number, canvases }); continue; }
           const started = Date.now();
-          for (const canvas of canvases) await send(canvas);
-          report('printed', { order: data.awb.number, pages: canvases.length, ms: Date.now() - started, size: canvases[0] && [canvases[0].width, canvases[0].height] });
+          let sent = 0;
+          for (const canvas of canvases) sent += await send(canvas, (f) => show('Sending ' + (ids.length > 1 ? (i + 1) + '/' + ids.length + ' ' : '') + Math.round(f * 100) + '%'));
+          await sleep(1200);
+          report('printed', { order: data.awb.number, pages: canvases.length, bytes: sent, piece: link.size, ms: Date.now() - started, size: canvases[0] && [canvases[0].width, canvases[0].height], replies: link.replies?.() || '' });
           await record([id]);
           done++;
           if (ids.length > 1) await sleep(500);
