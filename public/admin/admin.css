@@ -368,3 +368,5 @@ td small { color: var(--muted); }
 .admin-printer [data-printer-name] { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 700px) { .admin-printer [data-printer-name] { max-width: 70px; } }
 .admin-header > .admin-search { margin-inline: auto; }
+.stuck-check { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 13px; cursor: pointer; }
+.stuck-check input { width: 18px; height: 18px; accent-color: #1f6b3f; }

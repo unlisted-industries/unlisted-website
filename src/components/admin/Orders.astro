@@ -120,7 +120,8 @@ const actions = order ? [
   </div>
   {bosta && <section class="panel print-panel">
     <h2>Bosta label</h2>
-    <p class="muted" data-print-state={order.id}>{printed[order.id] ? 'Printed ' + printed[order.id].count + (printed[order.id].count > 1 ? ' times' : ' time') + ' · last ' + displayDate(printed[order.id].last) : 'Not printed yet'}</p>
+    <p class="muted" data-print-state={order.id}>{printed[order.id]?.count ? 'Printed ' + printed[order.id].count + (printed[order.id].count > 1 ? ' times' : ' time') + ' · last ' + displayDate(printed[order.id].last) : 'Not printed yet'}</p>
+    <p><label class="stuck-check"><input type="checkbox" data-stuck={order.id} checked={Boolean(printed[order.id]?.stuck)} /> Label stuck on the package</label></p>
     <div class="print-actions"><button type="button" class="button primary" data-print={order.id}>Print label</button>
       <button type="button" class="button" data-printer-open>Printer</button></div>
   </section>}
@@ -196,7 +197,7 @@ const actions = order ? [
   {section === 'orders' || customerEmail ? <form method="post" action="/admin/bosta-action" data-bosta-form>
     {section === 'orders' && !customerEmail && printable.length > 0 && <div class="print-bar">
       <button type="button" class="button" data-printer-open>Printer</button>
-      {printable.some((row) => !printed[row.id]) && <button type="button" class="button primary" data-print-unprinted={printable.filter((row) => !printed[row.id]).map((row) => row.id).join(' ')}>Print {printable.filter((row) => !printed[row.id]).length} not printed</button>}
+      {printable.some((row) => !printed[row.id]?.count) && <button type="button" class="button primary" data-print-unprinted={printable.filter((row) => !printed[row.id]?.count).map((row) => row.id).join(' ')}>Print {printable.filter((row) => !printed[row.id]?.count).length} not printed</button>}
     </div>}
     {selectable && <div class="bosta-bar"><label class="check"><input type="checkbox" data-select-all aria-label="Select all orders ready to ship" /> Select all</label>
       <button class="button primary" data-bosta-send hidden>Send to Bosta</button>
@@ -210,7 +211,8 @@ const actions = order ? [
       <td>{row.name}<br /><small>{row.email}</small></td><td><span class="pill">{statusLabel(row)}</span>{bostaStatus[row.id]?.whatsapp && <><br /><small>WhatsApp: {bostaStatus[row.id].whatsapp}</small></>}</td>
       <td>{row.payment_method.toUpperCase()} · {bostaStatus[row.id] ? bostaStatus[row.id].payment : row.payment_status}</td><td>{row.currency === 'EGP' ? money(row.total,true) : (row.total/100).toFixed(2) + ' ' + row.currency}</td>
       {section === 'orders' && !customerEmail && <td class="label-col">{canPrint(row) && <>
-        <span class:list={['pill', !printed[row.id] && 'pill-warn']} data-print-state={row.id}>{printed[row.id] ? 'Printed' + (printed[row.id].count > 1 ? ' ×' + printed[row.id].count : '') : 'Not printed'}</span>
+        <span class:list={['pill', !printed[row.id]?.count && 'pill-warn']} data-print-state={row.id}>{printed[row.id]?.count ? '✓ Printed' + (printed[row.id].count > 1 ? ' ×' + printed[row.id].count : '') : 'Not printed'}</span>
+        <label class="stuck-check"><input type="checkbox" data-stuck={row.id} checked={Boolean(printed[row.id]?.stuck)} /> Stuck</label>
         <button type="button" class="link-button" data-print={row.id}>Print</button></>}</td>}
     </tr>)}</tbody>
   </table></div></form> : <div class="table-wrap"><table>

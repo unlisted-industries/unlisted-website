@@ -1324,8 +1324,14 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   await admin('/admin/print-labels.json', { id: ids[0] });
   const afterPrint = await (await admin('/admin/orders')).text();
   assert.match(afterPrint, /Print 1 not printed/);
-  assert.match(afterPrint, new RegExp('data-print-state="' + ids[0] + '">Printed<'));
+  assert.match(afterPrint, new RegExp('data-print-state="' + ids[0] + '">✓ Printed<'));
   assert.match(await (await admin('/admin/orders?order=' + ids[0])).text(), /Printed 1 time/);
+  // Packing: tick when the label is stuck on the parcel.
+  const stuck = await (await admin('/admin/print-labels.json', { op: 'stuck', id: ids[0], on: '1' })).json();
+  assert.ok(stuck.printed[ids[0]].stuck);
+  assert.match(await (await admin('/admin/orders')).text(), new RegExp('data-stuck="' + ids[0] + '" checked'));
+  await admin('/admin/print-labels.json', { op: 'stuck', id: ids[0], on: '0' });
+  assert.doesNotMatch(await (await admin('/admin/orders')).text(), new RegExp('data-stuck="' + ids[0] + '" checked'));
   // Labels printed from Bosta's own dashboard show as printed here too.
   bostaPrinted = true;
   const printedInBosta = await (await admin('/admin/orders?order=' + ids[1])).text();

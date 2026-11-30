@@ -331,17 +331,17 @@
   const shareButton = dialog.querySelector('[data-printer-share]');
   let pendingShare = null;
   async function offerShare(items) {
-    const files = [];
-    for (const item of items) for (const [i, canvas] of item.canvases.entries()) {
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      files.push(new File([blob], 'UNLISTED-' + String(item.number).replace(/\W/g, '') + (i ? '-' + (i + 1) : '') + '.png', { type: 'image/png' }));
-    }
+    // One PDF, one 75 x 124 mm page per label, so the printer app prints it 1:1.
+    const pages = [];
+    for (const item of items) for (const canvas of item.canvases) pages.push(canvas);
+    const name = items.length === 1 ? 'UNLISTED-' + String(items[0].number).replace(/\W/g, '') : 'UNLISTED-labels-' + items.length;
+    const files = [new File([await labelPdf(pages)], name + '.pdf', { type: 'application/pdf' })];
     pendingShare = { files, ids: items.map((item) => item.id).filter(Boolean) };
     shareButton.hidden = false;
-    shareButton.textContent = files.length === 1 ? 'Send label to printer app' : 'Send ' + files.length + ' labels to printer app';
+    shareButton.textContent = items.length === 1 ? 'Send label to printer app' : 'Send ' + items.length + ' labels to printer app';
     busy = false;
     if (!dialog.open) dialog.showModal();
-    say('Label ready (75 \u00d7 124 mm). Tap the green button, then choose the Xprinter app.');
+    say('Label ready as a 75 \u00d7 124 mm PDF. Tap the green button, choose 4Barcode, then print it with label size 75 \u00d7 124 mm.');
   }
   shareButton.addEventListener('click', async () => {
     if (!pendingShare) return;
@@ -427,6 +427,48 @@
     return window.confirm('Did the label' + (canvases.length > 1 ? 's' : '') + ' print correctly? Press OK to mark ' + (canvases.length > 1 ? 'them' : 'it') + ' as printed.');
   }
 
+  // Minimal PDF: each canvas becomes a JPEG filling a page of the label size.
+  async function labelPdf(canvases) {
+    const enc = new TextEncoder();
+    const mm = (v) => (v * 72 / 25.4).toFixed(2);
+    const W = mm(settings.width), H = mm(settings.height);
+    const parts = []; const offsets = []; let length = 0;
+    const push = (chunk) => { const bytes = typeof chunk === 'string' ? enc.encode(chunk) : chunk; parts.push(bytes); length += bytes.length; };
+    const obj = (n, body) => { offsets[n] = length; push(n + ' 0 obj\n'); for (const piece of [].concat(body)) push(piece); push('\nendobj\n'); };
+    push('%PDF-1.4\n');
+    const n = canvases.length;
+    const kids = canvases.map((_, i) => (3 + i * 3) + ' 0 R').join(' ');
+    obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+    obj(2, `<< /Type /Pages /Kids [${kids}] /Count ${n} >>`);
+    for (const [i, canvas] of canvases.entries()) {
+      const page = 3 + i * 3, content = page + 1, image = page + 2;
+      const jpeg = new Uint8Array(await (await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.95))).arrayBuffer());
+      const draw = `q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`;
+      obj(page, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${image} 0 R >> >> /Contents ${content} 0 R >>`);
+      obj(content, [`<< /Length ${draw.length} >>\nstream\n`, draw, '\nendstream']);
+      obj(image, [`<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`, jpeg, '\nendstream']);
+    }
+    const count = 3 + n * 3;
+    const xref = length;
+    push(`xref\n0 ${count}\n0000000000 65535 f \n`);
+    for (let i = 1; i < count; i++) push(String(offsets[i]).padStart(10, '0') + ' 00000 n \n');
+    push(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+    return new Blob(parts, { type: 'application/pdf' });
+  }
+
+  // "Stuck" tick: the label is on the package.
+  document.addEventListener('change', async (event) => {
+    const box = event.target.closest?.('[data-stuck]');
+    if (!box) return;
+    box.disabled = true;
+    try {
+      const body = new URLSearchParams({ op: 'stuck', id: box.dataset.stuck, on: box.checked ? '1' : '0' });
+      const response = await fetch('/admin/print-labels.json', { method: 'POST', body, credentials: 'same-origin' });
+      if (!response.ok) throw new Error();
+    } catch { box.checked = !box.checked; window.alert('Could not save. Check the connection and try again.'); }
+    box.disabled = false;
+  });
+
   // ---------- Printing orders ----------
   async function record(ids) {
     const body = new URLSearchParams(ids.map((id) => ['id', id]));
@@ -435,7 +477,7 @@
     if (!response.ok) throw new Error(data.error || 'Printed, but the count was not saved.');
     for (const [id, info] of Object.entries(data.printed || {})) {
       document.querySelectorAll(`[data-print-state="${id}"]`).forEach((el) => {
-        el.textContent = el.tagName === 'P' ? 'Printed ' + info.count + (info.count > 1 ? ' times' : ' time') + ' · just now' : 'Printed' + (info.count > 1 ? ' ×' + info.count : '');
+        el.textContent = el.tagName === 'P' ? 'Printed ' + info.count + (info.count > 1 ? ' times' : ' time') + ' \u00b7 just now' : '\u2713 Printed' + (info.count > 1 ? ' \u00d7' + info.count : '');
         el.classList.remove('pill-warn');
       });
     }
@@ -449,7 +491,7 @@
   }
 
   function sample() {
-    return { number: '#TEST', date: Date.now() / 1000, name: 'أحمد محمد — Test', phone: '01000000000', address: '12 شارع فؤاد، محطة الرمل', city: 'Raml Station', governorate: 'Alexandria',
+    return { number: '#TEST', date: Date.now() / 1000, name: '\u0623\u062d\u0645\u062f \u0645\u062d\u0645\u062f \u2014 Test', phone: '01000000000', address: '12 \u0634\u0627\u0631\u0639 \u0641\u0624\u0627\u062f\u060c \u0645\u062d\u0637\u0629 \u0627\u0644\u0631\u0645\u0644', city: 'Raml Station', governorate: 'Alexandria',
       items: [{ quantity: 1, title: 'COZY Hoodie', size: 'L' }, { quantity: 1, title: 'COZY Sweatpants', size: 'M' }], cod: 1039, paid: false, method: 'COD', tracking: '12345678' };
   }
 
@@ -464,7 +506,7 @@
     const original = button?.textContent;
     const show = (text) => { if (button) button.textContent = text; };
     if (button) button.disabled = true;
-    show('Printing…');
+    show('Printing\u2026');
     const failed = [];
     let done = 0;
     try {
@@ -481,7 +523,7 @@
       }
       const ready = [];
       for (const [i, id] of ids.entries()) {
-        show('Label ' + (i + 1) + '/' + ids.length + '…');
+        show('Label ' + (i + 1) + '/' + ids.length + '\u2026');
         try {
           const response = await fetch('/admin/print-labels.json?id=' + encodeURIComponent(id), { credentials: 'same-origin' });
           const data = await response.json();
