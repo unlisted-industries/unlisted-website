@@ -605,7 +605,9 @@
     pctx.drawImage(src, x0, y0, cw, ch, 0, 0, cw, ch);
     // Stretch it over the whole label: full width and full height, small edges.
     const [W, H] = targetSize();
-    const left = direct() ? 0 : 12, right = 12, top = 20, bottom = 20;
+    // Bluetooth: the image starts at the printer's first dot. Computer printer: a few mm of white
+    // on every side so the border lines stay on the label whatever the driver's offset.
+    const left = direct() ? 0 : 20, right = direct() ? 12 : 20, top = direct() ? 20 : 24, bottom = direct() ? 20 : 24;
     const canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H;
     const ctx = canvas.getContext('2d');
@@ -622,8 +624,11 @@
     await Promise.all([...sheet.querySelectorAll('img')].map((img) => img.decode().catch(() => {})));
     const wasOpen = dialog.open;
     if (wasOpen) dialog.close();
+    // Fill the whole paper the printer driver uses (Paper size in the print window), edge to edge:
+    // no forced page size (a mismatch made the browser shrink the label or cut its edges).
     const page = document.createElement('style');
-    page.textContent = `@page { size: ${settings.width}mm ${settings.height}mm; margin: 0; } @media print { .print-sheet img { width: ${settings.width}mm; height: ${settings.height}mm; object-fit: contain; } }`;
+    page.textContent = `@page { margin: 0; } @media print { html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+      body.printing-labels .print-sheet img { display: block; width: 100vw; height: 100vh; max-width: none; object-fit: fill; } }`;
     document.head.append(page);
     document.body.classList.add('printing-labels');
     window.print();
