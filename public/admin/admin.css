@@ -374,3 +374,6 @@ td small { color: var(--muted); }
 .bluefy-box p { flex-basis: 100%; margin: 0; font-size: 13px; }
 .print-ready-bar { position: sticky; top: 0; z-index: 50; display: flex; gap: 8px; justify-content: center; padding: 12px; background: #111; }
 .print-ready-bar .button { min-height: 48px; font-size: 16px; }
+.printer-check-form { display: flex; gap: 8px; align-items: end; margin-top: 12px; }
+.printer-check-form label { display: grid; gap: 4px; font-size: 13px; }
+.printer-check-form input { width: 90px; font-size: 18px; text-transform: uppercase; }
