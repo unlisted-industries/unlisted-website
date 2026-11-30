@@ -83,13 +83,14 @@ const searchable = [
       <h2 id="printer-title">Label printer</h2>
       <form method="dialog"><button type="submit" aria-label="Close printer settings"><Icon name="close" /></button></form>
     </div>
-    <p class="muted">Xprinter XP-P328B. Choose how it is connected, then press Connect and pick it from the list.</p>
+    <p class="muted">Xprinter XP-P328B · labels 7.5 × 12.4 cm. Choose how it is connected, then press Connect and pick it from the list.</p>
     <form class="printer-form" data-printer-form>
       <label>Connection
         <select name="mode">
-          <option value="bluetooth">Bluetooth</option>
+          <option value="bluetooth">Bluetooth (Android Chrome)</option>
+          <option value="share">Share to printer app (iPhone)</option>
           <option value="usb">USB cable</option>
-          <option value="system">Computer printer (Windows driver)</option>
+          <option value="system">Computer printer (driver)</option>
         </select>
       </label>
       <label>Paper
@@ -105,6 +106,7 @@ const searchable = [
     </form>
     <p class="printer-status" role="status" data-printer-status>Not connected.</p>
     <div class="print-actions">
+      <button type="button" class="button primary" data-printer-share hidden>Send label to printer app</button>
       <button type="button" class="button primary" data-printer-connect>Connect printer</button>
       <button type="button" class="button" data-printer-test>Print test label</button>
       <button type="button" class="button" data-printer-forget hidden>Disconnect</button>

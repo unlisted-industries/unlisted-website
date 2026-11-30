@@ -20,8 +20,22 @@
   ];
   const USB_FILTERS = [{ classCode: 7 }, { vendorId: 0x0483 }, { vendorId: 0x1fc9 }, { vendorId: 0x0416 }, { vendorId: 0x28e9 }, { vendorId: 0x2d37 }, { vendorId: 0x6868 }];
 
-  let settings = { mode: 'bluetooth', paper: 'label', width: 75, height: 124, name: '', id: '' };
-  try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch {}
+  // The label is 75 x 124 mm. Saved values from older versions are replaced.
+  const SIZE_VERSION = 2;
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const inApp = /FBAN|FBAV|Instagram|Telegram|WhatsApp|; wv\)|Line\//.test(ua);
+  let settings = { mode: navigator.bluetooth ? 'bluetooth' : 'share', paper: 'label', width: 75, height: 124, name: '', id: '', v: SIZE_VERSION };
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+    if (saved.v !== SIZE_VERSION) { delete saved.width; delete saved.height; delete saved.paper; }
+    Object.assign(settings, saved, { v: SIZE_VERSION });
+  } catch {}
+  const direct = () => settings.mode === 'bluetooth' || settings.mode === 'usb';
+  const noBluetooth = () => ios
+    ? 'iPhone browsers cannot talk to Bluetooth printers. Choose "Share to printer app" (prints through the Xprinter app), or open the dashboard in the free Bluefy browser to print by Bluetooth directly.'
+    : inApp ? 'This page is open inside another app. Open it in Chrome (menu \u22ee \u2192 Open in Chrome), then connect.'
+    : 'This browser cannot use Bluetooth. Open the dashboard in Chrome on Android or a computer, or choose "Share to printer app".';
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
   let link = null; // { kind, name, write(bytes), close() }
   let busy = false;
@@ -29,14 +43,16 @@
   // ---------- UI ----------
   const say = (text, error = false) => { statusLine.textContent = text; statusLine.classList.toggle('error', error); };
   const refresh = () => {
-    const on = settings.mode === 'system' || Boolean(link);
+    const on = !direct() || Boolean(link);
     document.querySelectorAll('[data-printer-dot]').forEach((dot) => dot.classList.toggle('on', on));
     document.querySelectorAll('[data-printer-name]').forEach((el) => {
-      el.textContent = settings.mode === 'system' ? 'Printer: computer' : link ? 'Printer: ' + link.name : settings.name ? 'Printer: ' + settings.name : 'Connect printer';
+      el.textContent = settings.mode === 'system' ? 'Printer: computer' : settings.mode === 'share' ? 'Printer app' : link ? 'Printer: ' + link.name : settings.name ? 'Printer: ' + settings.name : 'Connect printer';
     });
     dialog.querySelector('[data-printer-forget]').hidden = !link && !settings.id;
-    dialog.querySelector('[data-printer-connect]').textContent = settings.mode === 'system' ? 'Use computer printer' : link ? 'Change printer' : 'Connect printer';
-    if (!busy) say(settings.mode === 'system' ? 'Prints through the Windows driver. Pick the XP-P328B in the print window.'
+    dialog.querySelector('[data-printer-connect]').textContent = !direct() ? 'Done' : link ? 'Change printer' : 'Connect printer';
+    if (!busy) say(settings.mode === 'system' ? 'Prints through the computer driver. Pick the XP-P328B in the print window.'
+      : settings.mode === 'share' ? 'Each label is made at 75 \u00d7 124 mm and sent to the Xprinter app with the share button. Print it from there.'
+      : settings.mode === 'bluetooth' && !navigator.bluetooth ? noBluetooth()
       : link ? 'Connected: ' + link.name + '.' : settings.name ? settings.name + ' \u2014 will reconnect when you print.' : 'Not connected.');
   };
   for (const name of ['mode', 'paper', 'width', 'height']) {
@@ -52,7 +68,7 @@
     if (event.target.closest('[data-printer-open]')) { refresh(); dialog.showModal(); }
   });
   dialog.querySelector('[data-printer-connect]').addEventListener('click', async () => {
-    if (settings.mode === 'system') { save(); refresh(); return dialog.close(); }
+    if (!direct()) { save(); refresh(); return dialog.close(); }
     try { disconnect(); await connect(true); say('Connected: ' + link.name + '.'); }
     catch (error) { say(problem(error), true); }
     refresh();
@@ -81,7 +97,7 @@
   }
 
   async function bluetooth(choose) {
-    if (!navigator.bluetooth) throw new Error('This browser cannot use Bluetooth. Use Chrome or Edge on a computer or Android phone, or choose "Computer printer".');
+    if (!navigator.bluetooth) throw new Error(noBluetooth());
     let device = null;
     if (!choose && settings.id && navigator.bluetooth.getDevices) {
       device = (await navigator.bluetooth.getDevices()).find((d) => d.id === settings.id) ?? null;
@@ -307,7 +323,37 @@
     return join(parts);
   }
 
-  const targetSize = () => [Math.min(MAX_DOTS, settings.width * DOTS_PER_MM), settings.height * DOTS_PER_MM];
+  const targetSize = () => [direct() ? Math.min(MAX_DOTS, settings.width * DOTS_PER_MM) : settings.width * DOTS_PER_MM, settings.height * DOTS_PER_MM];
+
+  // Share sheet (iPhone): the share needs its own tap, so the dialog shows a button for it.
+  const shareButton = dialog.querySelector('[data-printer-share]');
+  let pendingShare = null;
+  async function offerShare(items) {
+    const files = [];
+    for (const item of items) for (const [i, canvas] of item.canvases.entries()) {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      files.push(new File([blob], 'UNLISTED-' + String(item.number).replace(/\W/g, '') + (i ? '-' + (i + 1) : '') + '.png', { type: 'image/png' }));
+    }
+    pendingShare = { files, ids: items.map((item) => item.id).filter(Boolean) };
+    shareButton.hidden = false;
+    shareButton.textContent = files.length === 1 ? 'Send label to printer app' : 'Send ' + files.length + ' labels to printer app';
+    busy = false;
+    if (!dialog.open) dialog.showModal();
+    say('Label ready (75 \u00d7 124 mm). Tap the green button, then choose the Xprinter app.');
+  }
+  shareButton.addEventListener('click', async () => {
+    if (!pendingShare) return;
+    const { files, ids } = pendingShare;
+    try {
+      if (navigator.canShare?.({ files })) await navigator.share({ files });
+      else for (const file of files) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
+      pendingShare = null; shareButton.hidden = true;
+      if (ids.length) await record(ids);
+      say(ids.length ? 'Sent. Marked as printed.' : 'Sent.');
+    } catch (error) {
+      say(error?.name === 'AbortError' ? 'Not sent. Tap the button again when ready.' : problem(error), error?.name !== 'AbortError');
+    }
+  });
 
   // Bosta's airway bill: render the PDF, trim the white border, and fit it to the label.
   let pdfjs = null;
@@ -417,13 +463,15 @@
     const failed = [];
     let done = 0;
     try {
-      if (settings.mode !== 'system') await connect(false); // first, while the tap still counts
+      if (direct()) await connect(false); // first, while the tap still counts
       if (ids && !ids.length) throw new Error('Select the orders to print.');
       if (!ids) {
         const [W, H] = targetSize();
         const canvas = draw(sample(), W, settings.paper === 'receipt' ? null : H);
-        if (settings.mode === 'system') await systemPrint([canvas]); else await send(canvas);
-        say('Test label sent.');
+        if (settings.mode === 'system') await systemPrint([canvas]);
+        else if (settings.mode === 'share') await offerShare([{ id: '', number: 'TEST', canvases: [canvas] }]);
+        else await send(canvas);
+        if (settings.mode !== 'share') say('Test label sent.');
         return;
       }
       const ready = [];
@@ -434,7 +482,7 @@
           const data = await response.json();
           if (!response.ok) throw new Error(data.error || 'Could not get the airway bill.');
           const canvases = await awbCanvases(data.awb.pdf);
-          if (settings.mode === 'system') { ready.push({ id, canvases }); continue; }
+          if (!direct()) { ready.push({ id, number: data.awb.number, canvases }); continue; }
           for (const canvas of canvases) await send(canvas);
           await record([id]);
           done++;
@@ -444,9 +492,10 @@
           failed.push(error.message);
         }
       }
-      if (ready.length && await systemPrint(ready.flatMap((r) => r.canvases))) { await record(ready.map((r) => r.id)); done = ready.length; }
+      if (ready.length && settings.mode === 'share') { await offerShare(ready); done = ready.length; }
+      else if (ready.length && await systemPrint(ready.flatMap((r) => r.canvases))) { await record(ready.map((r) => r.id)); done = ready.length; }
       if (failed.length) throw new Error((done ? 'Printed ' + done + '. ' : '') + failed.join(' '));
-      say(done === 1 ? 'Printed 1 label.' : 'Printed ' + done + ' labels.');
+      if (settings.mode !== 'share') say(done === 1 ? 'Printed 1 label.' : 'Printed ' + done + ' labels.');
     } catch (error) {
       if (link && error?.name === 'NetworkError') disconnect();
       busy = false;
