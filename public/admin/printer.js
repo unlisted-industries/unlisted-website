@@ -113,6 +113,52 @@
   });
   dialog.querySelector('[data-printer-test]').addEventListener('click', (event) => printLabels(null, event.currentTarget));
 
+  // Printer check: each possible channel prints a small code ("2A" = channel 2, label mode;
+  // "2B" = channel 2, receipt mode). Typing the code that came out saves the right setting.
+  const check = dialog.querySelector('[data-printer-check]');
+  const checkForm = dialog.querySelector('[data-printer-check-form]');
+  check?.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true; check.disabled = true;
+    let message = null;
+    try {
+      if (settings.mode !== 'bluetooth') throw new Error('The printer check is for Bluetooth.');
+      disconnect();
+      await connect(false);
+      const channels = link.channels.slice(0, 6);
+      for (const [i, channel] of channels.entries()) {
+        say('Checking ' + (i + 1) + ' of ' + channels.length + '\u2026');
+        const n = i + 1;
+        try {
+          await channel.write(ascii(`SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nTEXT 80,80,"3",0,3,3,"TEST ${n}A"\r\nPRINT 1,1\r\n`));
+          await sleep(1500);
+          await channel.write(join([Uint8Array.of(0x1b, 0x40, 0x1d, 0x21, 0x11), ascii(`TEST ${n}B\n\n\n`)]));
+          await sleep(1500);
+        } catch {}
+      }
+      checkForm.hidden = false;
+      checkForm.dataset.channels = channels.map((c) => c.uuid).join(' ');
+      report('check', { channels: channels.map((c) => c.uuid) });
+    } catch (error) { message = problem(error); }
+    busy = false; check.disabled = false;
+    refresh();
+    say(message || 'Done. Type the code that printed (like 2A), then Save.', Boolean(message));
+  });
+  checkForm?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const code = String(checkForm.elements.code.value || '').trim().toUpperCase();
+    const match = /^(\d)\s*([AB])$/.exec(code);
+    const list = (checkForm.dataset.channels || '').split(' ');
+    if (!match || !list[Number(match[1]) - 1]) return say('Type the code exactly as printed, like 2A.', true);
+    settings.channel = list[Number(match[1]) - 1];
+    settings.paper = match[2] === 'A' ? 'label' : 'receipt';
+    form.elements.paper.value = settings.paper;
+    save(); disconnect(); checkForm.hidden = true;
+    report('check-saved', { code, channel: settings.channel, paper: settings.paper });
+    refresh();
+    say('Saved. Print your label now.');
+  });
+
   // ---------- Connections ----------
   function disconnect() {
     try { link?.close(); } catch {}
@@ -155,46 +201,51 @@
     if (!services.length) for (const id of BLE_SERVICES) { try { services.push(await server.getPrimaryService(id)); } catch {} }
     // Pick the printer's data channel. Standard services (device name, battery...) are
     // writable too, and writing labels there prints nothing, so they are skipped.
-    const PRINT_CHARS = ['00002af1-0000-1000-8000-00805f9b34fb', 'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f',
-      '49535343-8841-43f4-a8d4-ecbe34729bb3', '0000ff02-0000-1000-8000-00805f9b34fb', '0000ffe1-0000-1000-8000-00805f9b34fb',
-      '0000ae01-0000-1000-8000-00805f9b34fb', '0000ff82-0000-1000-8000-00805f9b34fb', '0000ffb2-0000-1000-8000-00805f9b34fb'];
-    const STANDARD = /^0000(1800|1801|180a|180f|1805|180d|1812)-/i;
+    // Bluefy reports short IDs ("2AF1"); compare full lower-case forms.
+    const full = (id) => { const v = String(id || '').toLowerCase(); return /^[0-9a-f]{4}$/.test(v) ? '0000' + v + '-0000-1000-8000-00805f9b34fb' : v; };
+    const PRINT_CHARS = ['00002af1', '0000ff02', '0000eee1', '49535343-8841', 'bef8d6c9', '0000ffe1', '0000ae01', '0000ff82', '0000ffb2'];
+    const STANDARD = /^0000(1800|1801|180a|180f|1805|180d|1812)-/;
     const found = [];
     for (const service of services) {
-      if (STANDARD.test(service.uuid || '')) continue;
+      if (STANDARD.test(full(service.uuid))) continue;
       let chars = [];
       try { chars = await service.getCharacteristics(); } catch { continue; }
-      for (const c of chars) if (c.properties.write || c.properties.writeWithoutResponse) found.push({ c, service: service.uuid || '' });
+      for (const c of chars) if (c.properties.write || c.properties.writeWithoutResponse) found.push({ c, uuid: full(c.uuid), service: full(service.uuid) });
     }
-    const rank = ({ c, service }) => {
-      const known = PRINT_CHARS.indexOf(String(c.uuid).toLowerCase());
+    const rank = ({ c, uuid, service }) => {
+      if (settings.channel && uuid === settings.channel) return -1; // chosen in the printer check
+      const known = PRINT_CHARS.findIndex((p) => uuid.startsWith(p));
       if (known >= 0) return known;
-      if (BLE_SERVICES.includes(String(service).toLowerCase())) return 20;
-      return 40 + (c.properties.writeWithoutResponse ? 0 : 1);
+      if (BLE_SERVICES.includes(service)) return 20;
+      return 40 + (c.properties.write ? 0 : 1);
     };
     found.sort((a, b) => rank(a) - rank(b));
     target = found[0]?.c ?? null;
-    report('connect', { name: device.name, services: services.map((x) => x.uuid), chars: found.map(({ c, service }) => service + '/' + c.uuid + (c.properties.writeWithoutResponse ? ':wnr' : '') + (c.properties.write ? ':w' : '')), chosen: target?.uuid });
-    if (!target) { device.gatt.disconnect(); throw new Error('This Bluetooth device is not a supported printer. Pick the Xprinter (often "XP-P328B" or "Printer001").'); }
-    let size = 180;
-    const fast = target.properties.writeWithoutResponse;
-    device.addEventListener('gattserverdisconnected', () => { if (link?.device === device) { link = null; refresh(); } }, { once: true });
-    return {
-      kind: 'bluetooth', device, id: device.id, name: device.name || 'Bluetooth printer',
-      async write(bytes) {
+    report('connect', { name: device.name, chars: found.map(({ uuid, service, c }) => service.slice(4, 8) + '/' + uuid + (c.properties.writeWithoutResponse ? ':wnr' : '') + (c.properties.write ? ':w' : '')), chosen: full(target?.uuid), saved: settings.channel || '' });
+    if (!target) { device.gatt.disconnect(); throw new Error('This Bluetooth device is not a supported printer.'); }
+    // Writes wait for the printer to confirm each piece when it can, so nothing is dropped.
+    const writer = (char) => {
+      let size = 180;
+      return async (bytes) => {
         for (let at = 0; at < bytes.length;) {
           const part = bytes.subarray(at, at + size);
           try {
-            if (fast && target.writeValueWithoutResponse) { await target.writeValueWithoutResponse(part); await sleep(12); }
-            else if (target.writeValueWithResponse) await target.writeValueWithResponse(part);
-            else await target.writeValue(part);
+            if (char.properties.write && char.writeValueWithResponse) await char.writeValueWithResponse(part);
+            else if (char.properties.writeWithoutResponse && char.writeValueWithoutResponse) { await char.writeValueWithoutResponse(part); await sleep(20); }
+            else await char.writeValue(part);
             at += part.length;
           } catch (error) {
             if (size > 20) { size = 20; continue; }
             throw error;
           }
         }
-      },
+      };
+    };
+    device.addEventListener('gattserverdisconnected', () => { if (link?.device === device) { link = null; refresh(); } }, { once: true });
+    return {
+      kind: 'bluetooth', device, id: device.id, name: device.name || 'Bluetooth printer',
+      write: writer(target),
+      channels: found.map(({ c, uuid }) => ({ uuid, write: writer(c) })),
       close() { device.gatt.disconnect(); },
     };
   }
