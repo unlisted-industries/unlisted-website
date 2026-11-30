@@ -133,7 +133,7 @@
       for (const [i, channel] of channels.entries()) {
         say('Checking ' + (i + 1) + ' of ' + channels.length + '…');
         try {
-          await channel.write(ascii(`SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nSET REPRINT OFF\r\nDIRECTION 1\r\nCLS\r\nTEXT 100,100,"3",0,4,4,"${i + 1}"\r\nPRINT 1,1\r\n`));
+          await channel.write(ascii(`SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nTEXT 100,100,"3",0,4,4,"${i + 1}"\r\nPRINT 1,1\r\n`));
           await sleep(2500);
         } catch {}
       }
@@ -245,25 +245,30 @@
     // Writer: BLE packets can carry only 20 bytes unless the phone and printer agreed on more,
     // and bigger writes are silently dropped on iPhone. Pieces are sent without waiting, and every
     // few pieces one write waits for the printer's receipt so nothing overflows.
+    // Writer: pieces go out without waiting, and every 8th piece waits for the printer's receipt
+    // so nothing overflows. If the printer stops taking data (paper/sensor error, red light),
+    // printing stops with a clear message instead of loading forever.
+    const STALL_MS = 20000;
+    const stalled = () => { const e = new Error('The printer stopped taking the label. Check that the light is not red, there are labels, and the cover is closed. Press the printer button once (or turn it off and on), then print again.'); e.name = 'StallError'; return e; };
     const writer = (char, size) => {
       const p = char.properties || {};
       const fast = p.writeWithoutResponse && typeof char.writeValueWithoutResponse === 'function';
       let confirm = Boolean(p.write);
-      return async (bytes, progress) => {
+      const timed = (promise) => withTimeout(promise, STALL_MS).catch((error) => { throw error?.name === 'TimeoutError' ? stalled() : error; });
+      const stats = { waits: 0, waitMs: 0, maxWait: 0 };
+      const write = async (bytes, progress) => {
         let n = 0;
         for (let at = 0; at < bytes.length; n++) {
           const part = bytes.subarray(at, at + size);
           const sync = !fast || (confirm && n % 8 === 7);
+          const t0 = Date.now();
           if (sync) {
-            try {
-              if (typeof char.writeValueWithResponse === 'function' && p.write) await withTimeout(char.writeValueWithResponse(part), 8000);
-              else await withTimeout(char.writeValue(part), 8000);
-            } catch (error) {
-              if (!fast || error?.name !== 'TimeoutError') throw error;
-              confirm = false; // no receipt in time: the piece went out, pace the rest instead (never resend: no double prints)
-            }
+            if (typeof char.writeValueWithResponse === 'function' && p.write) await timed(char.writeValueWithResponse(part));
+            else await timed(char.writeValue(part));
+            const waited = Date.now() - t0;
+            stats.waits++; stats.waitMs += waited; stats.maxWait = Math.max(stats.maxWait, waited);
           } else {
-            await char.writeValueWithoutResponse(part);
+            await timed(char.writeValueWithoutResponse(part));
             if (!confirm && n % 4 === 3) await sleep(size > 20 ? 30 : 12);
           }
           at += part.length;
@@ -271,6 +276,8 @@
         }
         progress?.(1);
       };
+      write.stats = () => { const out = { ...stats }; stats.waits = 0; stats.waitMs = 0; stats.maxWait = 0; return out; };
+      return write;
     };
 
     // Find the channel the printer listens on and how big a piece may be: ask the printer for
@@ -306,13 +313,26 @@
         chosen = (settings.channel && writable.find((w) => w.uuid === settings.channel)) || writable[0];
       }
     }
-    report('connect', { name: device.name, chars: seen, chosen: chosen.uuid, size, answered: answer || (cached ? 'cached' : 'no reply'), from: cached ? 'saved' : 'probe' });
+    // Ask the printer how it is (status + model) so problems show up in the log.
+    const main = writer(chosen.c, size);
+    const ask = async (bytes, ms) => {
+      heard.length = 0;
+      const t0 = Date.now();
+      try { await withTimeout(main(bytes), 5000); } catch { return { reply: 'not taking data', ms: Date.now() - t0 }; }
+      while (Date.now() - t0 < ms && !heard.length) await sleep(100);
+      await sleep(200);
+      const reply = replyText(); heard.length = 0;
+      return { reply: reply || 'no reply', ms: Date.now() - t0 };
+    };
+    const status = await ask(join([Uint8Array.of(0x1b, 0x21, 0x53), Uint8Array.of(0x1b, 0x21, 0x3f), ascii20('~!T\r\n')]), 1500);
+    report('connect', { name: device.name, chars: seen, chosen: chosen.uuid, size, answered: answer || (cached ? 'cached' : 'no reply'), from: cached ? 'saved' : 'probe', status });
 
     device.addEventListener('gattserverdisconnected', () => { if (link?.device === device) { link = null; refresh(); } }, { once: true });
     return {
       kind: 'bluetooth', device, id: device.id, name: device.name || 'Bluetooth printer',
       size,
-      write: writer(chosen.c, size),
+      write: main,
+      ask,
       replies() { const text = replyText(); heard.length = 0; return text; },
       channels: writable.map(({ c, uuid }) => ({ uuid, write: writer(c, 20) })),
       close() { device.gatt.disconnect(); },
@@ -506,8 +526,8 @@
       if (out[y * row + x] === 0xff) continue;
       if (y < top) top = y; if (y > bottom) bottom = y; if (x < left) left = x; if (x > right) right = x;
     }
-    // One label per print: reprinting after a sensor error is switched off.
-    const head = `SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nSET REPRINT OFF\r\nDIRECTION 1\r\nREFERENCE 0,0\r\nDENSITY 10\r\nCLS\r\n`;
+    // Same commands as the first label that printed correctly on the 4B-2023PA.
+    const head = `SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nREFERENCE 0,0\r\nDENSITY 10\r\nCLS\r\n`;
     if (bottom < 0) return ascii(head + 'PRINT 1,1\r\n');
     const w = right - left + 1, h = bottom - top + 1;
     const box = new Uint8Array(w * h);
@@ -657,6 +677,9 @@
     show('Printing\u2026');
     const failed = [];
     let done = 0;
+    // Keep the phone screen on while sending: a locked phone pauses Bluetooth.
+    let wake = null;
+    try { wake = await navigator.wakeLock?.request?.('screen'); } catch {}
     try {
       if (direct()) { show('Connecting\u2026'); await connect(false); } // first, while the tap still counts
       if (ids && !ids.length) throw new Error('Select the orders to print.');
@@ -685,48 +708,58 @@
           const started = Date.now();
           let sent = 0;
           for (const canvas of canvases) sent += await send(canvas, (f) => show('Sending ' + (ids.length > 1 ? (i + 1) + '/' + ids.length + ' ' : '') + Math.round(f * 100) + '%'));
-          await sleep(1200);
-          report('printed', { order: data.awb.number, pages: canvases.length, bytes: sent, piece: link.size, ms: Date.now() - started, size: canvases[0] && [canvases[0].width, canvases[0].height], replies: link.replies?.() || '' });
+          report('printed', { order: data.awb.number, pages: canvases.length, bytes: sent, piece: link.size, ms: Date.now() - started, waits: link.write.stats?.(), size: canvases[0] && [canvases[0].width, canvases[0].height], replies: link.replies?.() || '', hidden: document.hidden });
           await record([id]);
           done++;
           if (ids.length > 1) await sleep(500);
         } catch (error) {
-          if (error?.name === 'NetworkError') throw error;
+          if (error?.name === 'NetworkError' || error?.name === 'StallError') throw error;
           failed.push(error.message);
         }
       }
       if (ready.length && await systemPrint(ready.flatMap((r) => r.canvases))) { await record(ready.map((r) => r.id)); done = ready.length; }
+      if (done && link?.ask) { show('Printing\u2026'); report('after', await link.ask(ascii('~!T\r\n'), 6000)); }
       if (failed.length) throw new Error((done ? 'Printed ' + done + '. ' : '') + failed.join(' '));
       say(done === 1 ? 'Printed 1 label.' : 'Printed ' + done + ' labels.');
     } catch (error) {
       report('error', { message: String(error?.message || error), name: error?.name });
-      if (link && error?.name === 'NetworkError') disconnect();
+      if (link && (error?.name === 'NetworkError' || error?.name === 'StallError')) disconnect();
       busy = false;
       refresh();
       say(problem(error), true);
       if (!dialog.open) dialog.showModal();
     } finally {
       busy = false;
+      try { await wake?.release?.(); } catch {}
       if (button) { button.disabled = false; button.textContent = original; }
     }
   }
 
   const go = (ids) => { if (safariOnIphone && ids?.length) { location.href = bluefyLink(ids); return true; } return false; };
+  // One label per order: orders already printed are only printed again after a yes.
+  const alreadyPrinted = (id) => [...document.querySelectorAll(`[data-print-state="${id}"]`)].some((el) => /Printed/.test(el.textContent) && !/Not printed/.test(el.textContent));
+  const confirmReprint = (ids) => {
+    const again = ids.filter(alreadyPrinted);
+    if (!again.length) return ids;
+    const ok = window.confirm(again.length === 1 && ids.length === 1 ? 'This label was already printed. Print it again?'
+      : again.length + ' of these labels were already printed. Print those again too?');
+    return ok ? ids : ids.filter((id) => !again.includes(id));
+  };
   document.addEventListener('click', (event) => {
-    if (safariOnIphone) {
-      const one = event.target.closest('[data-print]');
-      const rest = event.target.closest('[data-print-unprinted]');
-      const selected = event.target.closest('[data-print-selected]');
-      const ids = one ? [one.dataset.print] : rest ? rest.dataset.printUnprinted.split(' ').filter(Boolean)
-        : selected ? [...document.querySelectorAll('[data-bosta-form] input[data-printable]:checked')].map((box) => box.value) : null;
-      if (go(ids)) return;
-    }
     const one = event.target.closest('[data-print]');
-    if (one) return printLabels([one.dataset.print], one);
     const rest = event.target.closest('[data-print-unprinted]');
-    if (rest) return printLabels(rest.dataset.printUnprinted.split(' ').filter(Boolean), rest);
     const selected = event.target.closest('[data-print-selected]');
-    if (selected) return printLabels([...document.querySelectorAll('[data-bosta-form] input[data-printable]:checked')].map((box) => box.value), selected);
+    const button = one || rest || selected;
+    if (!button) return;
+    if (busy) return say('Still printing the last label\u2026');
+    let ids = one ? [one.dataset.print] : rest ? rest.dataset.printUnprinted.split(' ').filter(Boolean)
+      : [...document.querySelectorAll('[data-bosta-form] input[data-printable]:checked')].map((box) => box.value);
+    ids = [...new Set(ids)];
+    if (!ids.length) return;
+    ids = confirmReprint(ids);
+    if (!ids.length) return;
+    if (go(ids)) return;
+    printLabels(ids, button);
   });
   // "Print selected" appears when orders are ticked.
   const selectedButton = document.querySelector('[data-print-selected]');
