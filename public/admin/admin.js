@@ -117,7 +117,7 @@ document.querySelectorAll('[data-bosta-form]').forEach((form) => {
     send.textContent = 'Send ' + count + ' to Bosta';
   };
   form.querySelector('[data-select-all]')?.addEventListener('change', (event) => {
-    boxes().forEach((box) => { box.checked = event.target.checked; });
+    form.querySelectorAll('tbody input[type="checkbox"]').forEach((box) => { box.checked = event.target.checked; });
     update();
   });
   form.addEventListener('change', update);

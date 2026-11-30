@@ -341,3 +341,30 @@ td small { color: var(--muted); }
 .select-col { width: 36px; }
 .select-col input, .bosta-bar input { width: 18px; height: 18px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Label printer */
+.admin-printer { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 6px 10px; border: 1px solid #3a3a3a; border-radius: 8px; background: transparent; color: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+.admin-printer:hover { background: #3a3a3a; }
+.printer-dot { width: 8px; height: 8px; border-radius: 50%; background: #8a8a8a; }
+.printer-dot.on { background: #3fbf6a; }
+.printer-form { display: grid; gap: 10px; }
+.printer-form label { display: grid; gap: 4px; font-size: 13px; }
+.printer-size { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.printer-status { margin: 12px 0; font-size: 13px; }
+.printer-status.error { color: #8c2636; }
+.print-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.print-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.pill-warn { background: #fbeee0; color: #7a4510; }
+.label-col { white-space: nowrap; }
+.link-button { margin-left: 6px; padding: 0; border: 0; background: none; color: var(--green, #1f6b3f); font: inherit; font-size: 13px; text-decoration: underline; cursor: pointer; }
+.link-button:disabled { opacity: .5; cursor: wait; }
+.print-sheet { display: none; }
+@media print {
+  body.printing-labels > *:not(.print-sheet) { display: none !important; }
+  body.printing-labels .print-sheet { display: block; }
+  .print-sheet img { display: block; width: 100%; height: auto; page-break-after: always; break-after: page; }
+  .print-sheet img:last-child { page-break-after: auto; break-after: auto; }
+}
+.admin-printer [data-printer-name] { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 700px) { .admin-printer [data-printer-name] { max-width: 70px; } }
+.admin-header > .admin-search { margin-inline: auto; }
