@@ -1,0 +1,418 @@
+// Label printer for the owner dashboard (Xprinter XP-P328B and similar 3-inch printers).
+// Bluetooth and USB print straight from Chrome/Edge without a driver: each label is drawn
+// on a canvas (so Arabic names print correctly) and sent as a 1-bit image in TSPL (sticker
+// labels) or ESC/POS (receipt roll). "Computer printer" uses the installed Windows driver
+// through the normal print dialog. Every successful print is counted on the server.
+(() => {
+  const dialog = document.querySelector('[data-printer-dialog]');
+  if (!dialog) return;
+  const form = dialog.querySelector('[data-printer-form]');
+  const statusLine = dialog.querySelector('[data-printer-status]');
+  const KEY = 'unlisted-printer';
+  const DOTS_PER_MM = 8; // 203 dpi
+  const MAX_DOTS = 576; // 72 mm print head
+  const BLE_SERVICES = [
+    '000018f0-0000-1000-8000-00805f9b34fb', 'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+    '49535343-fe7d-4ae5-8fa9-9fafd205e455', '0000ff00-0000-1000-8000-00805f9b34fb',
+    '0000ffe0-0000-1000-8000-00805f9b34fb', '0000fee7-0000-1000-8000-00805f9b34fb',
+    '0000ae30-0000-1000-8000-00805f9b34fb', '0000ff80-0000-1000-8000-00805f9b34fb',
+    '0000ae00-0000-1000-8000-00805f9b34fb', '0000ffb0-0000-1000-8000-00805f9b34fb',
+  ];
+  const USB_FILTERS = [{ classCode: 7 }, { vendorId: 0x0483 }, { vendorId: 0x1fc9 }, { vendorId: 0x0416 }, { vendorId: 0x28e9 }, { vendorId: 0x2d37 }, { vendorId: 0x6868 }];
+
+  let settings = { mode: 'bluetooth', paper: 'label', width: 76, height: 100, name: '', id: '' };
+  try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch {}
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
+  let link = null; // { kind, name, write(bytes), close() }
+  let busy = false;
+
+  // ---------- UI ----------
+  const say = (text, error = false) => { statusLine.textContent = text; statusLine.classList.toggle('error', error); };
+  const refresh = () => {
+    const on = settings.mode === 'system' || Boolean(link);
+    document.querySelectorAll('[data-printer-dot]').forEach((dot) => dot.classList.toggle('on', on));
+    document.querySelectorAll('[data-printer-name]').forEach((el) => {
+      el.textContent = settings.mode === 'system' ? 'Printer: computer' : link ? 'Printer: ' + link.name : settings.name ? 'Printer: ' + settings.name : 'Connect printer';
+    });
+    dialog.querySelector('[data-printer-forget]').hidden = !link && !settings.id;
+    dialog.querySelector('[data-printer-connect]').textContent = settings.mode === 'system' ? 'Use computer printer' : link ? 'Change printer' : 'Connect printer';
+    if (!busy) say(settings.mode === 'system' ? 'Prints through the Windows driver. Pick the XP-P328B in the print window.'
+      : link ? 'Connected: ' + link.name + '.' : settings.name ? settings.name + ' \u2014 will reconnect when you print.' : 'Not connected.');
+  };
+  for (const name of ['mode', 'paper', 'width', 'height']) {
+    form.elements[name].value = settings[name];
+    form.elements[name].addEventListener('change', () => {
+      const value = form.elements[name].value;
+      settings[name] = name === 'width' || name === 'height' ? Math.min(Number(form.elements[name].max), Math.max(Number(form.elements[name].min), Number(value) || settings[name])) : value;
+      if (name === 'mode') { disconnect(); settings.name = ''; settings.id = ''; }
+      save(); refresh();
+    });
+  }
+  document.addEventListener('click', (event) => {
+    if (event.target.closest('[data-printer-open]')) { refresh(); dialog.showModal(); }
+  });
+  dialog.querySelector('[data-printer-connect]').addEventListener('click', async () => {
+    if (settings.mode === 'system') { save(); refresh(); return dialog.close(); }
+    try { disconnect(); await connect(true); say('Connected: ' + link.name + '.'); }
+    catch (error) { say(problem(error), true); }
+    refresh();
+  });
+  dialog.querySelector('[data-printer-forget]').addEventListener('click', async () => {
+    const device = link?.device;
+    disconnect(); settings.name = ''; settings.id = ''; save();
+    try { await device?.forget?.(); } catch {}
+    refresh();
+  });
+  dialog.querySelector('[data-printer-test]').addEventListener('click', () => printLabels([sample()], null));
+
+  // ---------- Connections ----------
+  function disconnect() {
+    try { link?.close(); } catch {}
+    link = null;
+  }
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function connect(choose) {
+    if (link) return link;
+    if (settings.mode === 'bluetooth') link = await bluetooth(choose);
+    else if (settings.mode === 'usb') link = await usb(choose);
+    settings.name = link.name; settings.id = link.id; save(); refresh();
+    return link;
+  }
+
+  async function bluetooth(choose) {
+    if (!navigator.bluetooth) throw new Error('This browser cannot use Bluetooth. Use Chrome or Edge on a computer or Android phone, or choose "Computer printer".');
+    let device = null;
+    if (!choose && settings.id && navigator.bluetooth.getDevices) {
+      device = (await navigator.bluetooth.getDevices()).find((d) => d.id === settings.id) ?? null;
+    }
+    let server = null;
+    if (device) { try { server = await device.gatt.connect(); } catch { device = null; } }
+    device ??= await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BLE_SERVICES });
+    server ??= await device.gatt.connect();
+    let target = null;
+    for (const service of await server.getPrimaryServices()) {
+      let chars = [];
+      try { chars = await service.getCharacteristics(); } catch { continue; }
+      target = chars.find((c) => c.properties.writeWithoutResponse) ?? chars.find((c) => c.properties.write) ?? null;
+      if (target) break;
+    }
+    if (!target) { device.gatt.disconnect(); throw new Error('This Bluetooth device is not a supported printer. Pick the Xprinter (often "XP-P328B" or "Printer001").'); }
+    let size = 180;
+    const fast = target.properties.writeWithoutResponse;
+    device.addEventListener('gattserverdisconnected', () => { if (link?.device === device) { link = null; refresh(); } }, { once: true });
+    return {
+      kind: 'bluetooth', device, id: device.id, name: device.name || 'Bluetooth printer',
+      async write(bytes) {
+        for (let at = 0; at < bytes.length;) {
+          const part = bytes.subarray(at, at + size);
+          try {
+            if (fast) { await target.writeValueWithoutResponse(part); await sleep(12); }
+            else await target.writeValueWithResponse(part);
+            at += part.length;
+          } catch (error) {
+            if (size > 20) { size = 20; continue; }
+            throw error;
+          }
+        }
+      },
+      close() { device.gatt.disconnect(); },
+    };
+  }
+
+  async function usb(choose) {
+    if (!navigator.usb) throw new Error('This browser cannot use USB printers. Use Chrome or Edge, or choose "Computer printer".');
+    let device = null;
+    if (!choose) device = (await navigator.usb.getDevices()).find((d) => usbId(d) === settings.id) ?? null;
+    device ??= await navigator.usb.requestDevice({ filters: USB_FILTERS });
+    try {
+      await device.open();
+      if (!device.configuration) await device.selectConfiguration(1);
+      let found = null;
+      for (const iface of device.configuration.interfaces) {
+        for (const alt of iface.alternates) {
+          const out = alt.endpoints.find((e) => e.direction === 'out' && e.type === 'bulk');
+          if (out) { found = { iface, alt, out }; break; }
+        }
+        if (found) break;
+      }
+      if (!found) throw new Error('No print channel on this USB device.');
+      await device.claimInterface(found.iface.interfaceNumber);
+      if (found.iface.alternates.length > 1) await device.selectAlternateInterface(found.iface.interfaceNumber, found.alt.alternateSetting);
+      return {
+        kind: 'usb', device, id: usbId(device), name: device.productName || 'USB printer',
+        async write(bytes) {
+          for (let at = 0; at < bytes.length; at += 16384) await device.transferOut(found.out.endpointNumber, bytes.subarray(at, at + 16384));
+        },
+        close() { device.close().catch(() => {}); },
+      };
+    } catch (error) {
+      try { await device.close(); } catch {}
+      if (/access|denied|claim|security/i.test(String(error?.message))) {
+        throw new Error('Windows is holding this USB printer for its driver. Choose "Computer printer" (uses the driver), or connect by Bluetooth.');
+      }
+      throw error;
+    }
+  }
+  const usbId = (d) => [d.vendorId, d.productId, d.serialNumber || ''].join(':');
+
+  function problem(error) {
+    if (error?.name === 'NotFoundError') return 'No printer chosen. Turn the printer on, then press Connect and pick it.';
+    if (error?.name === 'SecurityError') return 'The browser blocked the printer. Press the button again.';
+    if (error?.name === 'NetworkError') return 'Lost the printer. Check it is on and close by, then try again.';
+    return error?.message || 'The printer did not respond.';
+  }
+
+  // ---------- Label drawing ----------
+  const FONT = '"Segoe UI", Tahoma, "Noto Sans Arabic", Arial, sans-serif';
+  const egp = (n) => Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' EGP';
+  const day = (s) => new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'Africa/Cairo' }).format(s * 1000);
+
+  function wrap(ctx, text, width, max) {
+    const words = String(text || '').split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = '';
+    for (const word of words) {
+      const next = line ? line + ' ' + word : word;
+      if (ctx.measureText(next).width <= width || !line) line = next;
+      else { lines.push(line); line = word; }
+    }
+    if (line) lines.push(line);
+    if (lines.length > max) { lines.length = max; lines[max - 1] += '\u2026'; }
+    return lines;
+  }
+
+  // Returns a canvas. height = null means "as tall as the content" (receipt roll).
+  function draw(label, widthDots, heightDots) {
+    const barcode = label.tracking ? code128(label.tracking) : null;
+    const attempt = (scale, ctx) => {
+      const pad = 14, w = widthDots - pad * 2;
+      const ops = [];
+      let y = pad;
+      const font = (size, bold) => { ctx.font = (bold ? '700 ' : '400 ') + Math.round(size * scale) + 'px ' + FONT; return Math.round(size * scale * 1.22); };
+      const text = (size, bold, value, maxLines = 3, align = 'left') => {
+        const lh = font(size, bold);
+        const rtl = /[\u0600-\u06ff]/.test(String(value)) && align === 'left';
+        for (const line of wrap(ctx, value, w, maxLines)) {
+          const f = ctx.font; const yy = y;
+          ops.push((c) => { c.font = f; c.direction = rtl ? 'rtl' : 'ltr'; c.textAlign = rtl ? 'right' : align; c.fillText(line, rtl || align === 'right' ? pad + w : pad, yy + lh * 0.82); c.direction = 'ltr'; });
+          y += lh;
+        }
+      };
+      const rule = () => { y += 6; const yy = y; ops.push((c) => c.fillRect(pad, yy, w, 3)); y += 10; };
+      // Header: brand and order number.
+      const head = font(30, true);
+      const brand = ctx.font;
+      const num = font(44, true);
+      const numFont = ctx.font;
+      const yy = y;
+      ops.push((c) => { c.font = brand; c.textAlign = 'left'; c.fillText('UNLISTED\u2122', pad, yy + head * 0.82 + (num - head)); c.font = numFont; c.textAlign = 'right'; c.fillText(label.number, pad + w, yy + num * 0.82); });
+      y += num + 2;
+      text(20, false, day(label.date) + (label.method ? ' \u00b7 ' + label.method : ''), 1);
+      rule();
+      text(36, true, label.name, 2);
+      text(34, true, label.phone, 1);
+      text(26, false, label.address, 4);
+      text(28, true, [label.city, label.governorate].filter(Boolean).join(' \u00b7 '), 2);
+      rule();
+      const items = label.items.length ? label.items : [{ quantity: '', title: '\u2014', size: '' }];
+      const shown = items.slice(0, 6);
+      for (const item of shown) text(24, false, (item.quantity ? item.quantity + ' \u00d7 ' : '') + item.title + (item.size ? ' \u2014 ' + item.size : ''), 2);
+      if (items.length > shown.length) text(22, false, '+ ' + (items.length - shown.length) + ' more', 1);
+      // Amount to collect, in a black box.
+      y += 8;
+      const boxH = font(34, true) + 12;
+      const boxFont = ctx.font;
+      const amount = label.cod > 0 ? 'COLLECT ' + egp(label.cod) : label.paid ? 'PAID \u2014 COLLECT 0' : 'COLLECT 0';
+      const by = y;
+      ops.push((c) => { c.fillRect(pad, by, w, boxH); c.fillStyle = '#fff'; c.font = boxFont; c.textAlign = 'center'; c.fillText(amount, pad + w / 2, by + boxH * 0.72); c.fillStyle = '#000'; });
+      y += boxH + 10;
+      // Barcode of the courier tracking number.
+      let barH = 0;
+      if (barcode) {
+        const module = Math.max(1, Math.min(3, Math.floor(w / barcode.modules)));
+        const bw = module * barcode.modules;
+        const bh = Math.round(70 * Math.max(scale, 0.8));
+        const tl = font(22, true);
+        const tf = ctx.font;
+        barH = bh + tl + 8;
+        ops.push((c, top) => {
+          let x = pad + Math.floor((w - bw) / 2);
+          for (const [i, width] of barcode.widths.entries()) { if (i % 2 === 0) c.fillRect(x, top, width * module, bh); x += width * module; }
+          c.font = tf; c.textAlign = 'center'; c.fillText(label.tracking, pad + w / 2, top + bh + tl * 0.9);
+        });
+      }
+      return { ops, height: y + barH + pad, barH, pad };
+    };
+    const probe = document.createElement('canvas').getContext('2d');
+    let scale = 1, plan = attempt(scale, probe);
+    while (heightDots && plan.height > heightDots && scale > 0.55) { scale -= 0.06; plan = attempt(scale, probe); }
+    const canvas = document.createElement('canvas');
+    canvas.width = widthDots;
+    canvas.height = heightDots || plan.height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.fillStyle = '#000';
+    const barTop = canvas.height - plan.pad - plan.barH;
+    plan.ops.forEach((op) => op(ctx, barTop));
+    return canvas;
+  }
+
+  // Code 128 (set C for even-length digits, set B otherwise).
+  const C128 = '212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 114131 311141 411131 211412 211214 211232'.split(' ');
+  function code128(value) {
+    const text = String(value).replace(/[^\x20-\x7e]/g, '');
+    if (!text) return null;
+    const codes = [];
+    if (/^\d+$/.test(text) && text.length % 2 === 0) { codes.push(105); for (let i = 0; i < text.length; i += 2) codes.push(Number(text.slice(i, i + 2))); }
+    else { codes.push(104); for (const ch of text) codes.push(ch.charCodeAt(0) - 32); }
+    codes.push(codes.reduce((sum, code, i) => sum + code * (i || 1), 0) % 103);
+    const widths = codes.flatMap((code) => [...C128[code]].map(Number)).concat([2, 3, 3, 1, 1, 1, 2]);
+    return { widths, modules: widths.reduce((a, b) => a + b, 0) + 20 };
+  }
+
+  // ---------- Printer commands ----------
+  const ascii = (s) => new TextEncoder().encode(s);
+  function bits(canvas, blackIsOne) {
+    const { width, height } = canvas;
+    const data = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+    const row = Math.ceil(width / 8);
+    const out = new Uint8Array(row * height);
+    if (!blackIsOne) out.fill(0xff);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const dark = data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11 < 150;
+      if (!dark) continue;
+      const at = y * row + (x >> 3), bit = 0x80 >> (x & 7);
+      out[at] = blackIsOne ? out[at] | bit : out[at] & ~bit;
+    }
+    return { out, row, height };
+  }
+  const join = (parts) => { const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { all.set(p, at); at += p.length; } return all; };
+
+  function tspl(canvas) {
+    const { out, row, height } = bits(canvas, false); // TSPL: 0 = print
+    return join([
+      ascii(`SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nREFERENCE 0,0\r\nDENSITY 10\r\nCLS\r\nBITMAP 0,0,${row},${height},0,`),
+      out, ascii('\r\nPRINT 1,1\r\n'),
+    ]);
+  }
+  function escpos(canvas) {
+    const { out, row, height } = bits(canvas, true); // ESC/POS: 1 = print
+    const parts = [Uint8Array.of(0x1b, 0x40)];
+    for (let y = 0; y < height; y += 128) {
+      const rows = Math.min(128, height - y);
+      parts.push(Uint8Array.of(0x1d, 0x76, 0x30, 0, row & 255, row >> 8, rows & 255, rows >> 8), out.subarray(y * row, (y + rows) * row));
+    }
+    parts.push(Uint8Array.of(0x1b, 0x64, 4));
+    return join(parts);
+  }
+
+  function canvasFor(label) {
+    const width = Math.min(MAX_DOTS, settings.width * DOTS_PER_MM);
+    return draw(label, width, settings.paper === 'receipt' ? null : settings.height * DOTS_PER_MM);
+  }
+
+  // Print through the installed Windows driver (browser print window).
+  async function systemPrint(labels) {
+    const sheet = document.querySelector('[data-print-sheet]');
+    sheet.replaceChildren(...labels.map((label) => { const img = new Image(); img.alt = ''; img.src = canvasFor(label).toDataURL('image/png'); return img; }));
+    await Promise.all([...sheet.images].map((img) => img.decode().catch(() => {})));
+    const page = document.createElement('style');
+    page.textContent = `@page { size: ${settings.width}mm ${settings.paper === 'receipt' ? 'auto' : settings.height + 'mm'}; margin: 0; }`;
+    document.head.append(page);
+    document.body.classList.add('printing-labels');
+    window.print();
+    document.body.classList.remove('printing-labels');
+    page.remove(); sheet.replaceChildren();
+    return window.confirm('Did the label' + (labels.length > 1 ? 's' : '') + ' print correctly? Press OK to mark ' + (labels.length > 1 ? 'them' : 'it') + ' as printed.');
+  }
+
+  // ---------- Printing orders ----------
+  async function record(ids) {
+    const body = new URLSearchParams(ids.map((id) => ['id', id]));
+    const response = await fetch('/admin/print-labels.json', { method: 'POST', body, credentials: 'same-origin' });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Printed, but the count was not saved.');
+    for (const [id, info] of Object.entries(data.printed || {})) {
+      document.querySelectorAll(`[data-print-state="${id}"]`).forEach((el) => {
+        el.textContent = el.tagName === 'P' ? 'Printed ' + info.count + (info.count > 1 ? ' times' : ' time') + ' \u00b7 just now' : 'Printed' + (info.count > 1 ? ' \u00d7' + info.count : '');
+        el.classList.remove('pill-warn');
+      });
+    }
+    const rest = document.querySelector('[data-print-unprinted]');
+    if (rest) {
+      const left = rest.dataset.printUnprinted.split(' ').filter((id) => id && !data.printed?.[id]);
+      rest.dataset.printUnprinted = left.join(' ');
+      rest.textContent = 'Print ' + left.length + ' not printed';
+      rest.hidden = left.length === 0;
+    }
+  }
+
+  function sample() {
+    return { id: '', number: '#TEST', date: Date.now() / 1000, name: '\u0623\u062d\u0645\u062f \u0645\u062d\u0645\u062f \u2014 Test', phone: '01000000000', address: '12 \u0634\u0627\u0631\u0639 \u0641\u0624\u0627\u062f\u060c \u0645\u062d\u0637\u0629 \u0627\u0644\u0631\u0645\u0644', city: 'Raml Station', governorate: 'Alexandria',
+      items: [{ quantity: 1, title: 'COZY Hoodie', size: 'L' }, { quantity: 1, title: 'COZY Sweatpants', size: 'M' }], cod: 1039, paid: false, method: 'COD', tracking: '12345678' };
+  }
+
+  async function printLabels(labels, button) {
+    if (busy) return;
+    busy = true;
+    const original = button?.textContent;
+    if (button) { button.disabled = true; button.textContent = 'Printing\u2026'; }
+    try {
+      if (settings.mode !== 'system') await connect(false); // first, while the click still counts
+      if (!labels.length) throw new Error('No orders to print.');
+      if (typeof labels[0] === 'string') {
+        const query = new URLSearchParams(labels.map((id) => ['id', id]));
+        const response = await fetch('/admin/print-labels.json?' + query, { credentials: 'same-origin' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not load the orders.');
+        labels = data.labels;
+      }
+      const real = labels.filter((label) => label.id);
+      if (settings.mode === 'system') {
+        if (await systemPrint(labels) && real.length) await record(real.map((l) => l.id));
+      } else {
+        let done = 0;
+        for (const label of labels) {
+          if (button) button.textContent = 'Printing ' + (done + 1) + '/' + labels.length + '\u2026';
+          const canvas = canvasFor(label);
+          await link.write(settings.paper === 'receipt' ? escpos(canvas) : tspl(canvas));
+          if (label.id) await record([label.id]);
+          done++;
+          if (labels.length > 1) await sleep(400);
+        }
+      }
+      say(labels.length === 1 ? 'Printed ' + labels[0].number + '.' : 'Printed ' + labels.length + ' labels.');
+    } catch (error) {
+      if (link && error?.name === 'NetworkError') disconnect();
+      busy = false;
+      refresh();
+      say(problem(error), true);
+      if (!dialog.open) dialog.showModal();
+    } finally {
+      busy = false;
+      if (button) { button.disabled = false; button.textContent = original; }
+    }
+  }
+
+  document.addEventListener('click', (event) => {
+    const one = event.target.closest('[data-print]');
+    if (one) return printLabels([one.dataset.print], one);
+    const rest = event.target.closest('[data-print-unprinted]');
+    if (rest) return printLabels(rest.dataset.printUnprinted.split(' ').filter(Boolean), rest);
+    const selected = event.target.closest('[data-print-selected]');
+    if (selected) return printLabels([...document.querySelectorAll('[data-bosta-form] input[name="id"]:checked')].map((box) => box.value), selected);
+  });
+  // "Print selected" appears when orders are ticked.
+  const selectedButton = document.querySelector('[data-print-selected]');
+  document.querySelector('[data-bosta-form]')?.addEventListener('change', () => {
+    if (!selectedButton) return;
+    const count = document.querySelectorAll('[data-bosta-form] input[name="id"]:checked').length;
+    selectedButton.hidden = count === 0;
+    selectedButton.textContent = 'Print ' + count + ' selected';
+  });
+
+  // Reconnect a USB printer chosen before (Bluetooth reconnects on the first print).
+  if (settings.mode === 'usb' && settings.id && navigator.usb) navigator.usb.getDevices().then((list) => list.some((d) => usbId(d) === settings.id) ? usb(false) : Promise.reject()).then((l) => { link = l; refresh(); }).catch(() => {});
+  refresh();
+})();

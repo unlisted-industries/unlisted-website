@@ -217,6 +217,22 @@ test('COD checkout prevents overselling and duplicate orders and restores stock 
   assert.equal(await db.prepare("SELECT uses FROM discounts WHERE code='COZY10'").first('uses'), 1);
   const adminOrder = await admin('/admin/orders?order=' + order);
   assert.match(await adminOrder.text(), /Test address/);
+  // Label printing: details are private, each print is counted and shown on the orders list.
+  assert.equal((await browser()('/admin/print-labels.json?id=' + order)).status, 401);
+  const labels = await (await admin('/admin/print-labels.json?id=' + order + '&id=bad')).json();
+  assert.equal(labels.labels.length, 1);
+  assert.equal(labels.labels[0].number, '#1');
+  assert.equal(labels.labels[0].cod, 620);
+  assert.equal(labels.labels[0].printed, 0);
+  assert.match(await (await admin('/admin/orders')).text(), /Not printed[\s\S]*Print 1 not printed|Print 1 not printed[\s\S]*Not printed/);
+  assert.equal((await admin('/admin/print-labels.json', { id: order }, { Origin: 'https://evil.test' })).status, 403);
+  await admin('/admin/print-labels.json', { id: order });
+  const printed = await (await admin('/admin/print-labels.json', { id: order })).json();
+  assert.equal(printed.printed[order].count, 2);
+  const listed = await (await admin('/admin/orders')).text();
+  assert.match(listed, /Printed ×2/);
+  assert.doesNotMatch(listed, /not printed<\/button>/);
+  assert.match(await (await admin('/admin/orders?order=' + order)).text(), /Printed 2 times/);
   for (const section of ['/analytics?days=7']) {
     assert.match(await (await admin('/admin' + section)).text(), /50\.0%/);
   }

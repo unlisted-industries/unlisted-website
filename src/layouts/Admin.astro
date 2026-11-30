@@ -27,6 +27,7 @@ const searchable = [
   <link rel="stylesheet" href="/admin/admin.css" />
   <script is:inline src="/admin/admin.js" defer></script>
   <script is:inline src="/admin/live.js" defer></script>
+  {user && <script is:inline src="/admin/printer.js" defer></script>}
 </head>
 <body class={user ? 'admin-app' : 'admin-signin'}>
   <header class="admin-header">
@@ -36,6 +37,7 @@ const searchable = [
     </div>
     {user && <>
       <button type="button" class="admin-search" data-admin-search aria-label="Search workspace pages" aria-haspopup="dialog" hidden><Icon name="search" /> <span>Search workspace</span> <kbd>⌘ / Ctrl K</kbd></button>
+      <button type="button" class="admin-printer" data-printer-open aria-haspopup="dialog"><span class="printer-dot" data-printer-dot aria-hidden="true"></span> <span data-printer-name>Printer</span></button>
       <details class="admin-profile">
         <summary aria-label="Owner menu"><span class="admin-avatar" aria-hidden="true">U</span><span class="admin-profile-label">UNLISTED</span></summary>
         <div class="admin-profile-menu">
@@ -76,6 +78,39 @@ const searchable = [
       <slot />
     </main>
   </div> : <main class="admin-login"><slot /></main>}
+  {user && <dialog class="admin-search-dialog printer-dialog" aria-labelledby="printer-title" data-printer-dialog>
+    <div class="admin-search-heading">
+      <h2 id="printer-title">Label printer</h2>
+      <form method="dialog"><button type="submit" aria-label="Close printer settings"><Icon name="close" /></button></form>
+    </div>
+    <p class="muted">Xprinter XP-P328B. Choose how it is connected, then press Connect and pick it from the list.</p>
+    <form class="printer-form" data-printer-form>
+      <label>Connection
+        <select name="mode">
+          <option value="bluetooth">Bluetooth</option>
+          <option value="usb">USB cable</option>
+          <option value="system">Computer printer (Windows driver)</option>
+        </select>
+      </label>
+      <label>Paper
+        <select name="paper">
+          <option value="label">Sticker labels</option>
+          <option value="receipt">Receipt roll</option>
+        </select>
+      </label>
+      <div class="printer-size">
+        <label>Width (mm)<input name="width" type="number" min="40" max="80" step="1" required /></label>
+        <label>Height (mm)<input name="height" type="number" min="30" max="200" step="1" required /></label>
+      </div>
+    </form>
+    <p class="printer-status" role="status" data-printer-status>Not connected.</p>
+    <div class="print-actions">
+      <button type="button" class="button primary" data-printer-connect>Connect printer</button>
+      <button type="button" class="button" data-printer-test>Print test label</button>
+      <button type="button" class="button" data-printer-forget hidden>Disconnect</button>
+    </div>
+  </dialog>}
+  <div class="print-sheet" data-print-sheet aria-hidden="true"></div>
   {user && <dialog class="admin-search-dialog" aria-labelledby="admin-search-title" data-admin-search-dialog>
     <div class="admin-search-heading">
       <h2 id="admin-search-title">Search workspace</h2>

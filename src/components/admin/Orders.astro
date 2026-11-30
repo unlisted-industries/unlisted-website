@@ -12,6 +12,7 @@ import Fields from './Fields.astro';
 import Pagination from './Pagination.astro';
 import HistoricalOrder from './HistoricalOrder.astro';
 import { returningCustomers } from '../../lib/returning-customers.js';
+import { printStatus } from '../../lib/order-prints.js';
 import { bostaAreaOptions, bostaStatuses, refreshBostaOrder } from '../../lib/bosta-orders.js';
 import { unifiedOrders, unifiedCustomers, historicalOrder, orderHref, orderReference } from '../../lib/order-history.js';
 const { section } = Astro.props;
@@ -56,6 +57,8 @@ const selectable = section === 'orders' && !customerEmail && list.some((row) => 
 const bostaSent = section === 'orders' ? Astro.url.searchParams.get('bosta')?.slice(0, 300) : null;
 const shownOrders = (customerEmail ? customerOrders : list).slice(0, 25);
 const bostaStatus = section === 'orders' ? await bostaStatuses(env.DB, shownOrders.filter((row) => !row.historical).map((row) => row.id)) : {};
+const printed = section === 'orders' ? await printStatus(env.DB, order ? [order.id] : shownOrders.filter((row) => !row.historical).map((row) => row.id)) : {};
+const printable = shownOrders.filter((row) => !row.historical && row.status !== 'cancelled');
 const statusLabel = (row) => bostaStatus[row.id] ? 'Bosta · ' + bostaStatus[row.id].status : row.status;
 const label = { orders: 'Orders', customers: 'Customers', inbox: 'Inbox' }[section];
 const actions = order ? [
@@ -113,6 +116,12 @@ const actions = order ? [
       </dl>
     </section>
   </div>
+  <section class="panel print-panel">
+    <h2>Shipping label</h2>
+    <p class="muted" data-print-state={order.id}>{printed[order.id] ? 'Printed ' + printed[order.id].count + (printed[order.id].count > 1 ? ' times' : ' time') + ' · last ' + displayDate(printed[order.id].last) : 'Not printed yet'}</p>
+    <div class="print-actions"><button type="button" class="button primary" data-print={order.id}>Print label</button>
+      <button type="button" class="button" data-printer-open>Printer</button></div>
+  </section>
   {actions.length > 0 && <section class="panel"><h2>Order actions</h2>
     <div class="action-grid">{actions.map(([action, name]) => <form method="post" action="/admin/action" class="admin-form">
       <Fields op="order" area="orders" query={'order=' + order.id} />
@@ -183,15 +192,23 @@ const actions = order ? [
   </form>}
   {bostaSent && <p class="store-notice" role="status">Sent to Bosta: {bostaSent}</p>}
   {section === 'orders' || customerEmail ? <form method="post" action="/admin/bosta-action" data-bosta-form>
+    {section === 'orders' && !customerEmail && printable.length > 0 && <div class="print-bar">
+      <button type="button" class="button" data-printer-open>Printer</button>
+      <button type="button" class="button" data-print-selected hidden>Print selected</button>
+      {printable.some((row) => !printed[row.id]) && <button type="button" class="button primary" data-print-unprinted={printable.filter((row) => !printed[row.id]).map((row) => row.id).join(' ')}>Print {printable.filter((row) => !printed[row.id]).length} not printed</button>}
+    </div>}
     {selectable && <div class="bosta-bar"><label class="check"><input type="checkbox" data-select-all aria-label="Select all orders ready to ship" /> Select all</label>
       <button class="button primary" data-bosta-send hidden>Send to Bosta</button></div>}
     <div class="table-wrap"><table>
-    <thead><tr>{selectable && <th class="select-col"><span class="visually-hidden">Select</span></th>}<th>Order</th><th>Customer</th><th>Order status</th><th>Payment</th><th>Total</th></tr></thead>
+    <thead><tr>{selectable && <th class="select-col"><span class="visually-hidden">Select</span></th>}<th>Order</th><th>Customer</th><th>Order status</th><th>Payment</th><th>Total</th>{section === 'orders' && !customerEmail && <th>Label</th>}</tr></thead>
     <tbody>{(customerEmail ? customerOrders : list).slice(0, 25).map((row) => <tr>
       {selectable && <td class="select-col">{!row.historical && ['new', 'confirmed'].includes(row.status) && <input type="checkbox" name="id" value={row.id} aria-label={'Select order ' + orderReference(row)} />}</td>}
       <td><a href={orderHref(row,true)}>{orderReference(row)}</a><br /><small>{displayDate(row.created_at)}</small></td>
       <td>{row.name}<br /><small>{row.email}</small></td><td><span class="pill">{statusLabel(row)}</span>{bostaStatus[row.id]?.whatsapp && <><br /><small>WhatsApp: {bostaStatus[row.id].whatsapp}</small></>}</td>
       <td>{row.payment_method.toUpperCase()} · {bostaStatus[row.id] ? bostaStatus[row.id].payment : row.payment_status}</td><td>{row.currency === 'EGP' ? money(row.total,true) : (row.total/100).toFixed(2) + ' ' + row.currency}</td>
+      {section === 'orders' && !customerEmail && <td class="label-col">{!row.historical && row.status !== 'cancelled' && <>
+        <span class:list={['pill', !printed[row.id] && 'pill-warn']} data-print-state={row.id}>{printed[row.id] ? 'Printed' + (printed[row.id].count > 1 ? ' ×' + printed[row.id].count : '') : 'Not printed'}</span>
+        <button type="button" class="link-button" data-print={row.id}>Print</button></>}</td>}
     </tr>)}</tbody>
   </table></div></form> : <div class="table-wrap"><table>
     <thead><tr><th>Customer</th><th>Email</th><th>Orders</th></tr></thead>

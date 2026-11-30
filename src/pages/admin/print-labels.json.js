@@ -1,0 +1,24 @@
+import { env } from 'cloudflare:workers';
+import { currentUser } from '../../lib/auth.js';
+import { formData } from '../../lib/http.js';
+import { labelData, recordPrints } from '../../lib/order-prints.js';
+
+const headers = { 'Cache-Control': 'private, no-store' };
+const denied = () => Response.json({ error: 'Sign in to your workspace.' }, { status: 401, headers });
+
+// GET ?id=...&id=... returns label details for the printer script.
+export async function GET(context) {
+  if (!await currentUser(env, context, 'admin')) return denied();
+  return Response.json({ labels: await labelData(env.DB, context.url.searchParams.getAll('id')) }, { headers });
+}
+
+// POST id=...&id=... counts one successful print for each order.
+export async function POST(context) {
+  if (!await currentUser(env, context, 'admin')) return denied();
+  try {
+    const form = await formData(context.request);
+    return Response.json({ printed: await recordPrints(env.DB, form.getAll('id')) }, { headers });
+  } catch (error) {
+    return Response.json({ error: error?.message || 'Could not record the print.' }, { status: error?.status || 400, headers });
+  }
+}
