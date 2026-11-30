@@ -1339,6 +1339,10 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   assert.match(printedInBosta, /Printed 3 times/);
   assert.doesNotMatch(await db.prepare('SELECT raw FROM order_bosta WHERE order_id=?').bind(ids[1]).first('raw'), /"log"/);
   bostaPrinted = false;
+  // Opening the orders list pulls Bosta's latest state for parcels not refreshed in the last minute.
+  bostaCode = 21;
+  await db.prepare('UPDATE order_bosta SET updated_at=unixepoch()-120 WHERE order_id IN (?,?)').bind(ids[0], ids[1]).run();
+  assert.match(await (await admin('/admin/orders')).text(), /Bosta · Picked up/);
   bostaCode = 45;
   const done = await (await admin('/admin/orders?order=' + ids[0])).text();
   assert.match(done, /Bosta · Delivered/); assert.match(done, /COD · Collected by Bosta/);

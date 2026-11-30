@@ -194,11 +194,11 @@ export function bostaSummary(d) {
 }
 
 // Bosta's current record for a booked order.
-export async function bostaDelivery(env, tracking) {
+export async function bostaDelivery(env, tracking, timeout = 8000) {
   if (!bostaReady(env) || !/^[\w-]{4,40}$/.test(tracking ?? '')) return null;
   try {
     const r = await fetch('https://app.bosta.co/api/v2/deliveries/business/' + encodeURIComponent(tracking),
-      { headers: { Authorization: env.BOSTA_API_KEY }, signal: AbortSignal.timeout(8000) });
+      { headers: { Authorization: env.BOSTA_API_KEY }, signal: AbortSignal.timeout(timeout) });
     if (!r.ok) return { error: 'Bosta did not answer (HTTP ' + r.status + ').' };
     const d = (await r.json())?.data ?? {};
     // Keep the saved record small: the activity log only matters for how many times the label was printed.
@@ -236,22 +236,35 @@ export async function saveBostaRecord(db, orderId, d) {
   }
 }
 
-export async function refreshBostaOrder(env, orderId) {
+export async function refreshBostaOrder(env, orderId, timeout = 8000) {
   const row = await env.DB.prepare("SELECT tracking FROM order_bosta WHERE order_id=? AND state='booked'").bind(orderId).first();
   if (!row) return null;
-  const d = await bostaDelivery(env, row.tracking);
+  const d = await bostaDelivery(env, row.tracking, timeout);
   await saveBostaRecord(env.DB, orderId, d);
   return d;
 }
 
-// Every 15 minutes: refresh every parcel Bosta has not finished with.
+// Opening the orders list re-reads, all at once, every listed parcel Bosta has not finished
+// with and that was not refreshed in the last minute, so the list always shows Bosta's state.
+export async function refreshListedBostaOrders(env, ids) {
+  if (!bostaReady(env)) return;
+  await ensureBostaOrders(env.DB);
+  const valid = ids.filter((id) => /^[0-9a-f]{32}$/.test(id)).slice(0, 25);
+  if (!valid.length) return;
+  const rows = await all(env.DB.prepare(`SELECT b.order_id FROM order_bosta b JOIN orders o ON o.id=b.order_id
+    WHERE b.state='booked' AND o.status='shipped' AND b.updated_at < unixepoch()-60
+    AND b.order_id IN (${valid.map(() => '?').join(',')})`).bind(...valid));
+  await Promise.allSettled(rows.map((row) => refreshBostaOrder(env, row.order_id, 4000)));
+}
+
+// Every 5 minutes: refresh every parcel Bosta has not finished with.
 export async function syncBostaOrders(env) {
   if (!bostaReady(env)) return;
   await ensureBostaOrders(env.DB);
   const rows = await all(env.DB.prepare(`SELECT b.order_id FROM order_bosta b JOIN orders o ON o.id=b.order_id
     WHERE b.state='booked' AND (o.status='shipped' OR (o.status='delivered' AND o.updated_at > unixepoch()-30*86400))
-    ORDER BY b.updated_at LIMIT 15`));
-  for (const row of rows) await refreshBostaOrder(env, row.order_id);
+    ORDER BY b.updated_at LIMIT 40`));
+  for (let i = 0; i < rows.length; i += 8) await Promise.allSettled(rows.slice(i, i + 8).map((row) => refreshBostaOrder(env, row.order_id)));
   await applyQueuedAreaFixes(env);
   await cacheBostaAreas(env).catch(() => {});
 }
