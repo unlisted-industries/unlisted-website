@@ -173,7 +173,9 @@
   const usbId = (d) => [d.vendorId, d.productId, d.serialNumber || ''].join(':');
 
   function problem(error) {
-    if (error?.name === 'NotFoundError') return 'No printer chosen. Turn the printer on, then press Connect and pick it.';
+    if (error?.name === 'NotFoundError') return settings.mode === 'usb'
+      ? 'No USB printer found. When the Xprinter driver is installed on Windows, the browser cannot see the printer by USB: choose "Computer printer (driver)" instead.'
+      : 'No printer chosen. Turn the printer on (blue light), then press Connect and pick it from the list.';
     if (error?.name === 'SecurityError') return 'The browser blocked the printer. Press the button again.';
     if (error?.name === 'NetworkError') return 'Lost the printer. Check it is on and close by, then try again.';
     return error?.message || 'The printer did not respond.';
@@ -411,14 +413,17 @@
   async function systemPrint(canvases) {
     const sheet = document.querySelector('[data-print-sheet]');
     sheet.replaceChildren(...canvases.map((canvas) => { const img = new Image(); img.alt = ''; img.src = canvas.toDataURL('image/png'); return img; }));
-    await Promise.all([...sheet.images].map((img) => img.decode().catch(() => {})));
+    await Promise.all([...sheet.querySelectorAll('img')].map((img) => img.decode().catch(() => {})));
+    const wasOpen = dialog.open;
+    if (wasOpen) dialog.close();
     const page = document.createElement('style');
-    page.textContent = `@page { size: ${settings.width}mm ${settings.height}mm; margin: 0; }`;
+    page.textContent = `@page { size: ${settings.width}mm ${settings.height}mm; margin: 0; } @media print { .print-sheet img { width: ${settings.width}mm; height: ${settings.height}mm; object-fit: contain; } }`;
     document.head.append(page);
     document.body.classList.add('printing-labels');
     window.print();
     document.body.classList.remove('printing-labels');
     page.remove(); sheet.replaceChildren();
+    if (wasOpen) dialog.showModal();
     return window.confirm('Did the label' + (canvases.length > 1 ? 's' : '') + ' print correctly? Press OK to mark ' + (canvases.length > 1 ? 'them' : 'it') + ' as printed.');
   }
 
