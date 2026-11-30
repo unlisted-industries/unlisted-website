@@ -22,9 +22,21 @@ export async function printStatus(db, ids) {
   await ensurePrints(db);
   const valid = validIds(ids);
   if (!valid.length) return {};
-  const rows = await all(db.prepare(`SELECT order_id, count, last_at FROM order_prints
-    WHERE order_id IN (${valid.map(() => '?').join(',')})`).bind(...valid));
-  return Object.fromEntries(rows.map((row) => [row.order_id, { count: row.count, last: row.last_at }]));
+  await ensureBostaOrders(db);
+  const marks = valid.map(() => '?').join(',');
+  const rows = await all(db.prepare(`SELECT order_id, count, last_at FROM order_prints WHERE order_id IN (${marks})`).bind(...valid));
+  // Labels printed from Bosta's own dashboard count too.
+  const bosta = await all(db.prepare(`SELECT order_id, raw FROM order_bosta WHERE state='booked' AND order_id IN (${marks})`).bind(...valid));
+  const status = Object.fromEntries(rows.map((row) => [row.order_id, { count: row.count, last: row.last_at }]));
+  for (const row of bosta) {
+    let d = null; try { d = JSON.parse(row.raw || 'null'); } catch {}
+    const at = Date.parse(d?.latestAWBPrintDate ?? '');
+    if (!at) continue;
+    const mine = status[row.order_id];
+    const count = Math.max(Number(d.awbPrintCount) || 1, mine?.count ?? 0);
+    status[row.order_id] = { count, last: Math.max(Math.floor(at / 1000), mine?.last ?? 0) };
+  }
+  return status;
 }
 
 export async function recordPrints(db, ids) {

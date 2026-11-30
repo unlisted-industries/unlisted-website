@@ -19,7 +19,7 @@ let failTelegram = false;
 const providerRefunds=[],providerBookings=[],awbCalls=[];
 const fixturePdf=Buffer.from('%PDF-1.4\n'+'x'.repeat(200)).toString('base64');
 let refundTimeout=false;
-let bostaCode=10;
+let bostaCode=10,bostaPrinted=false;
 let runtime, db, admin;
 
 function browser() {
@@ -75,7 +75,7 @@ before(async () => {
       if(url.href==='https://app.bosta.co/api/v2/cities') return Response.json({success:true,data:{list:[{_id:'fixture-cairo',name:'Cairo',nameAr:'القاهرة'},{_id:'fixture-alex',name:'Alexandria'},{_id:'fixture-test',name:'Test city'}]}});
       if(url.href.startsWith('https://app.bosta.co/api/v2/cities/')) return Response.json({success:true,data:[{zoneName:'Fixture zone',districts:[{districtId:'fixture-district',districtName:'Nasr City'}]}]});
       if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/mass-awb?')) { awbCalls.push(url.href); return Response.json({success:true,data:fixturePdf}); }
-      if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/business/fixture-track-')) return Response.json({success:true,data:{type:{code:10,value:'Send'},state:{code:bostaCode,value:bostaCode===45?'Delivered':'Pickup requested'},cod:680,attemptsCount:0,confirmationStatus:{latestSource:'whatsapp',value:'confirmed'},wallet:{cashCycle:null},dropOffAddress:{firstLine:'Test address',city:{name:'Cairo'},district:{name:'Nasr City'}}}});
+      if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/business/fixture-track-')) return Response.json({success:true,data:{type:{code:10,value:'Send'},state:{code:bostaCode,value:bostaCode===45?'Delivered':'Pickup requested'},cod:680,attemptsCount:0,confirmationStatus:{latestSource:'whatsapp',value:'confirmed'},wallet:{cashCycle:null},dropOffAddress:{firstLine:'Test address',city:{name:'Cairo'},district:{name:'Nasr City'}},...(bostaPrinted?{latestAWBPrintDate:'2026-11-29T21:32:28.295Z',log:[{actionType:'CREATE'},{actionType:'AWB_PRINTING_LOG'},{actionType:'AWB_PRINTING_LOG'},{actionType:'AWB_PRINTING_LOG'}]}:{})}});
       if(url.href==='https://app.bosta.co/api/v2/deliveries?apiVersion=1') {
         providerBookings.push(await request.json());return Response.json({success:true,data:{_id:'fixture-booking-'+providerBookings.length,trackingNumber:'fixture-track-'+providerBookings.length,state:{code:10,value:'Pickup requested'}}});
       }
@@ -1306,11 +1306,11 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   assert.match(booking.webhookUrl, /^https:\/\/unlisted\.test\/api\/bosta-webhook\?key=[0-9a-f]{40}$/);
   assert.equal(booking.type, 10); assert.equal(booking.cod, 680); assert.equal(booking.receiver.phone, '01000000000');
   assert.equal(booking.dropOffAddress.districtName, 'Test city');
-  assert.match(await (await admin('/admin/orders')).text(), /Bosta · New/);
+  assert.match(await (await admin('/admin/orders')).text(), /Bosta · Waiting for confirmation</);
   const order = await db.prepare('SELECT status, tracking FROM orders WHERE id=?').bind(ids[0]).first();
   assert.equal(order.status, 'shipped'); assert.match(order.tracking, /^fixture-track-/);
   const detail = await (await admin('/admin/orders?order=' + ids[0])).text();
-  assert.match(detail, /Bosta type<\/dt><dd>Send/); assert.match(detail, /Bosta · New/);
+  assert.match(detail, /Bosta type<\/dt><dd>Send/); assert.match(detail, /Bosta · Confirmed</);
   assert.match(detail, /WhatsApp confirmation<\/dt><dd>Confirmed/); assert.match(detail, /COD · In progress/);
   assert.match(await (await admin('/admin/orders')).text(), /WhatsApp: Confirmed/);
   // Print label: Bosta's airway bill for sent orders, with a print count.
@@ -1326,6 +1326,13 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   assert.match(afterPrint, /Print 1 not printed/);
   assert.match(afterPrint, new RegExp('data-print-state="' + ids[0] + '">Printed<'));
   assert.match(await (await admin('/admin/orders?order=' + ids[0])).text(), /Printed 1 time/);
+  // Labels printed from Bosta's own dashboard show as printed here too.
+  bostaPrinted = true;
+  const printedInBosta = await (await admin('/admin/orders?order=' + ids[1])).text();
+  assert.match(printedInBosta, /Bosta · Confirmed · Printed/);
+  assert.match(printedInBosta, /Printed 3 times/);
+  assert.doesNotMatch(await db.prepare('SELECT raw FROM order_bosta WHERE order_id=?').bind(ids[1]).first('raw'), /"log"/);
+  bostaPrinted = false;
   bostaCode = 45;
   const done = await (await admin('/admin/orders?order=' + ids[0])).text();
   assert.match(done, /Bosta · Delivered/); assert.match(done, /COD · Collected by Bosta/);

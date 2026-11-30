@@ -142,7 +142,7 @@ export async function sendOrdersToBosta(env, form, origin = '') {
       if (!r.ok || data.success !== true || !tracking) throw new Error('unconfirmed');
       await db.batch([
         db.prepare("UPDATE order_bosta SET state='booked', provider_id=?, tracking=?, status=?, updated_at=unixepoch() WHERE order_id=?")
-          .bind(String(body._id || ''), tracking, stateLabels[Number(body.state?.code)] ?? 'New', o.id),
+          .bind(String(body._id || ''), tracking, [10, 11, 20].includes(Number(body.state?.code ?? 10)) ? 'Waiting for confirmation' : stateLabels[Number(body.state?.code)] ?? 'Waiting for confirmation', o.id),
         db.prepare("UPDATE orders SET status='shipped', tracking=?, updated_at=unixepoch() WHERE id=? AND status IN ('new','confirmed')").bind(tracking, o.id),
       ]);
       booked.push(label);
@@ -170,13 +170,19 @@ export function bostaSummary(d) {
   const code = Number(d.state?.code);
   const delivered = code === 45;
   const done = (d.timeline ?? []).filter((t) => t.done).at(-1)?.value;
-  const status = stateLabels[code] ?? (done ? title(done) : d.state?.value ?? 'New');
   const confirm = d.confirmationStatus?.value ?? d.whatsAppLastMileActions?.orderStatus ?? '';
+  // Bosta keeps every created parcel at "Pickup requested" until the courier collects it, so
+  // before pickup show what has really happened: customer confirmation and the printed label.
+  const printed = Boolean(d.latestAWBPrintDate || d.awbPrintCount);
+  const waiting = [10, 11, 20].includes(code) || (!code && !done);
+  const status = waiting
+    ? [confirm === 'confirmed' ? 'Confirmed' : confirm === 'cancelled' ? 'Cancelled by customer' : 'Waiting for confirmation', printed && 'Printed'].filter(Boolean).join(' \u00b7 ')
+    : stateLabels[code] ?? (done ? title(done) : d.state?.value ?? 'New');
   const name = (v) => typeof v === 'string' ? v : v?.name ?? v?.nameAr ?? '';
   const a = d.dropOffAddress ?? {};
   const cashOut = d.wallet?.cashCycle;
   return {
-    status, delivered, code,
+    status, delivered, code, printed, printedAt: d.latestAWBPrintDate ?? '', awbPrints: d.awbPrintCount ?? (printed ? 1 : 0),
     whatsapp: confirm ? (confirmLabels[confirm] ?? title(confirm)) : '',
     attempts: (d.attemptsCount ?? d.numberOfAttempts ?? 0) + '/3',
     payment: !d.cod ? 'No cash to collect' : delivered ? (cashOut ? 'Paid out to you' : 'Collected by Bosta') : [46, 48, 49].includes(code) ? 'Not collected' : 'In progress',
@@ -195,7 +201,10 @@ export async function bostaDelivery(env, tracking) {
       { headers: { Authorization: env.BOSTA_API_KEY }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) return { error: 'Bosta did not answer (HTTP ' + r.status + ').' };
     const d = (await r.json())?.data ?? {};
-    return { ...bostaSummary(d), raw: JSON.stringify(d).slice(0, 20000) };
+    // Keep the saved record small: the activity log only matters for how many times the label was printed.
+    const { log, pricing, pickupAddress, returnAddress, holder, insurancePlanInfo, ...keep } = d;
+    keep.awbPrintCount = Array.isArray(log) ? log.filter((x) => x?.actionType === 'AWB_PRINTING_LOG').length : 0;
+    return { ...bostaSummary(keep), raw: JSON.stringify(keep).slice(0, 20000) };
   } catch { return { error: 'Bosta did not answer.' }; }
 }
 
