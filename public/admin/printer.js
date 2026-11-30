@@ -32,6 +32,24 @@
     Object.assign(settings, saved, { v: SIZE_VERSION });
   } catch {}
   const direct = () => settings.mode === 'bluetooth' || settings.mode === 'usb';
+  // iPhone Safari has no Bluetooth: offer Bluefy, a free browser that does, with this page's link.
+  if (ios && !navigator.bluetooth) {
+    const box = document.createElement('div');
+    box.className = 'bluefy-box';
+    const link = document.createElement('a');
+    link.className = 'button primary'; link.href = 'https://apps.apple.com/app/id1492822055'; link.target = '_blank'; link.rel = 'noopener';
+    link.textContent = '1. Get Bluefy (free)';
+    const copy = document.createElement('button');
+    copy.type = 'button'; copy.className = 'button'; copy.textContent = '2. Copy dashboard link';
+    copy.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(location.origin + '/admin/orders'); copy.textContent = 'Copied \u2014 paste it in Bluefy'; } catch { copy.textContent = location.origin + '/admin/orders'; }
+    });
+    const note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = 'To print straight from this dashboard on iPhone: open it in Bluefy, sign in once, then Printer \u2192 Connect printer.';
+    box.append(note, link, copy);
+    statusLine.after(box);
+  }
   const noBluetooth = () => ios
     ? 'iPhone browsers cannot talk to Bluetooth printers. Choose "Share to printer app" (prints through the Xprinter app), or open the dashboard in the free Bluefy browser to print by Bluetooth directly.'
     : inApp ? 'This page is open inside another app. Open it in Chrome (menu \u22ee \u2192 Open in Chrome), then connect.'
@@ -107,7 +125,11 @@
     device ??= await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BLE_SERVICES });
     server ??= await device.gatt.connect();
     let target = null;
-    for (const service of await server.getPrimaryServices()) {
+    // Some iPhone Bluetooth browsers (Bluefy) only answer lookups by service ID.
+    let services = [];
+    try { services = await server.getPrimaryServices(); } catch {}
+    if (!services.length) for (const id of BLE_SERVICES) { try { services.push(await server.getPrimaryService(id)); } catch {} }
+    for (const service of services) {
       let chars = [];
       try { chars = await service.getCharacteristics(); } catch { continue; }
       target = chars.find((c) => c.properties.writeWithoutResponse) ?? chars.find((c) => c.properties.write) ?? null;
@@ -123,8 +145,9 @@
         for (let at = 0; at < bytes.length;) {
           const part = bytes.subarray(at, at + size);
           try {
-            if (fast) { await target.writeValueWithoutResponse(part); await sleep(12); }
-            else await target.writeValueWithResponse(part);
+            if (fast && target.writeValueWithoutResponse) { await target.writeValueWithoutResponse(part); await sleep(12); }
+            else if (target.writeValueWithResponse) await target.writeValueWithResponse(part);
+            else await target.writeValue(part);
             at += part.length;
           } catch (error) {
             if (size > 20) { size = 20; continue; }
