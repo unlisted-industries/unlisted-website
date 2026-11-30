@@ -1324,7 +1324,15 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   await admin('/admin/print-labels.json', { id: ids[0] });
   const afterPrint = await (await admin('/admin/orders')).text();
   assert.match(afterPrint, /Print 1 not printed/);
-  assert.match(afterPrint, new RegExp('data-print-state="' + ids[0] + '">✓ Printed<'));
+  assert.match(afterPrint, new RegExp('data-printed="' + ids[0] + '" checked'));
+  // Printed can be ticked/unticked by hand.
+  await admin('/admin/print-labels.json', { op: 'printed', id: ids[0], on: '0' });
+  const unticked = await (await admin('/admin/orders')).text();
+  assert.doesNotMatch(unticked, new RegExp('data-printed="' + ids[0] + '" checked'));
+  assert.match(unticked, /Print 2 not printed/);
+  const ticked = await (await admin('/admin/print-labels.json', { op: 'printed', id: ids[0], on: '1' })).json();
+  assert.equal(ticked.printed[ids[0]].count, 1);
+  assert.match(await (await admin('/admin/orders')).text(), new RegExp('data-printed="' + ids[0] + '" checked'));
   assert.match(await (await admin('/admin/orders?order=' + ids[0])).text(), /Printed 1 time/);
   // Packing: tick when the label is stuck on the parcel.
   const stuck = await (await admin('/admin/print-labels.json', { op: 'stuck', id: ids[0], on: '1' })).json();
