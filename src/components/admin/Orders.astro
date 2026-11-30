@@ -62,7 +62,9 @@ const sendable = (row) => !row.historical && ['new', 'confirmed'].includes(row.s
 const printable = shownOrders.filter((row) => !row.historical && bostaStatus[row.id]);
 const canPrint = (row) => !row.historical && Boolean(bostaStatus[row.id]);
 const selectable = section === 'orders' && !customerEmail && list.some((row) => sendable(row) || canPrint(row));
-const statusLabel = (row) => bostaStatus[row.id] ? 'Bosta · ' + bostaStatus[row.id].status : row.status;
+const statusLabel = (row) => bostaStatus[row.id]
+  ? 'Bosta · ' + bostaStatus[row.id].status + (printed[row.id]?.count && /^(Confirmed|Waiting)/.test(bostaStatus[row.id].status) ? ' · Printed' : '')
+  : row.status;
 const label = { orders: 'Orders', customers: 'Customers', inbox: 'Inbox' }[section];
 const actions = order ? [
   ['confirm', 'Confirm order', order.status === 'new' && (order.payment_method === 'cod' || order.payment_status === 'paid')],

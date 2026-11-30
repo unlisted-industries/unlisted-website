@@ -133,7 +133,7 @@
       for (const [i, channel] of channels.entries()) {
         say('Checking ' + (i + 1) + ' of ' + channels.length + '…');
         try {
-          await channel.write(ascii(`SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nTEXT 100,100,"3",0,4,4,"${i + 1}"\r\nPRINT 1,1\r\n`));
+          await channel.write(ascii(`SIZE ${settings.width} mm,${settings.height} mm\r\nDIRECTION 1\r\nCLS\r\nTEXT 100,100,"3",0,4,4,"${i + 1}"\r\nPRINT 1,1\r\n`));
           await sleep(2500);
         } catch {}
       }
@@ -315,16 +315,19 @@
     }
     // Ask the printer how it is (status + model) so problems show up in the log.
     const main = writer(chosen.c, size);
+    // The printer answers "~!T" with its model name (e.g. 4B-2023PA). The Bluetooth module's own
+    // notices ("AT+...", short binary codes) are not answers.
+    const answered = () => heard.some((h) => { const t = String.fromCharCode(...h.bytes); return !/^AT\+/.test(t) && /[0-9A-Za-z]{3,}/.test(t); });
     const ask = async (bytes, ms) => {
       heard.length = 0;
       const t0 = Date.now();
-      try { await withTimeout(main(bytes), 5000); } catch { return { reply: 'not taking data', ms: Date.now() - t0 }; }
-      while (Date.now() - t0 < ms && !heard.length) await sleep(100);
-      await sleep(200);
+      try { await withTimeout(main(bytes), Math.min(ms, 5000)); } catch { return { ok: false, reply: 'not taking data', ms: Date.now() - t0 }; }
+      while (Date.now() - t0 < ms && !answered()) await sleep(100);
+      const ok = answered();
       const reply = replyText(); heard.length = 0;
-      return { reply: reply || 'no reply', ms: Date.now() - t0 };
+      return { ok, reply: reply || 'no reply', ms: Date.now() - t0 };
     };
-    const status = await ask(join([Uint8Array.of(0x1b, 0x21, 0x53), Uint8Array.of(0x1b, 0x21, 0x3f), ascii20('~!T\r\n')]), 1500);
+    const status = await ask(ascii20('~!T\r\n'), 3000);
     report('connect', { name: device.name, chars: seen, chosen: chosen.uuid, size, answered: answer || (cached ? 'cached' : 'no reply'), from: cached ? 'saved' : 'probe', status });
 
     device.addEventListener('gattserverdisconnected', () => { if (link?.device === device) { link = null; refresh(); } }, { once: true });
@@ -332,11 +335,18 @@
       kind: 'bluetooth', device, id: device.id, name: device.name || 'Bluetooth printer',
       size,
       write: main,
-      ask,
+      async ask(bytes, ms) { const r = await ask(bytes, ms); if (r.ok) this.okAt = Date.now(); return r; },
+      okAt: status.ok ? Date.now() : 0,
       replies() { const text = replyText(); heard.length = 0; return text; },
       channels: writable.map(({ c, uuid }) => ({ uuid, write: writer(c, 20) })),
       close() { device.gatt.disconnect(); },
     };
+  }
+  function notReady(number) {
+    const e = new Error((number ? 'Label ' + number + ' was sent but the printer did not confirm it. ' : 'The printer is not answering. ')
+      + 'Hold the printer\u2019s FEED button for 3 seconds until it beeps and feeds a label, then tap Print again.');
+    e.name = 'NotReadyError';
+    return e;
   }
   function withTimeout(promise, ms) {
     let timer;
@@ -526,8 +536,9 @@
       if (out[y * row + x] === 0xff) continue;
       if (y < top) top = y; if (y > bottom) bottom = y; if (x < left) left = x; if (x > right) right = x;
     }
-    // Same commands as the first label that printed correctly on the 4B-2023PA.
-    const head = `SIZE ${settings.width} mm,${settings.height} mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nREFERENCE 0,0\r\nDENSITY 10\r\nCLS\r\n`;
+    // No GAP command: the printer keeps the gap it measured for this roll (FEED-button calibration),
+    // so a wrong guess can't make it lose track of the labels.
+    const head = `SIZE ${settings.width} mm,${settings.height} mm\r\nDIRECTION 1\r\nREFERENCE 0,0\r\nDENSITY 10\r\nCLS\r\n`;
     if (bottom < 0) return ascii(head + 'PRINT 1,1\r\n');
     const w = right - left + 1, h = bottom - top + 1;
     const box = new Uint8Array(w * h);
@@ -682,6 +693,14 @@
     try { wake = await navigator.wakeLock?.request?.('screen'); } catch {}
     try {
       if (direct()) { show('Connecting\u2026'); await connect(false); } // first, while the tap still counts
+      // Ask the printer first: if it doesn't answer, it can't print (error light, no labels, cover
+      // open). Say so in seconds instead of sending a label that will never come out.
+      if (link?.ask && Date.now() - (link.okAt || 0) > 5000) {
+        show('Checking printer\u2026');
+        const check = await link.ask(ascii('~!T\r\n'), 3500);
+        report('ready', check);
+        if (!check.ok) throw notReady();
+      }
       if (ids && !ids.length) throw new Error('Select the orders to print.');
       if (!ids) {
         const [W, H] = targetSize();
@@ -708,22 +727,27 @@
           const started = Date.now();
           let sent = 0;
           for (const canvas of canvases) sent += await send(canvas, (f) => show('Sending ' + (ids.length > 1 ? (i + 1) + '/' + ids.length + ' ' : '') + Math.round(f * 100) + '%'));
-          report('printed', { order: data.awb.number, pages: canvases.length, bytes: sent, piece: link.size, ms: Date.now() - started, waits: link.write.stats?.(), size: canvases[0] && [canvases[0].width, canvases[0].height], replies: link.replies?.() || '', hidden: document.hidden });
+          // Counted as printed only when the printer answers after the label: it read it all.
+          show('Printing\u2026');
+          const after = link.ask ? await link.ask(ascii('~!T\r\n'), 9000) : { ok: true };
+          report(after.ok ? 'printed' : 'unconfirmed', { order: data.awb.number, pages: canvases.length, bytes: sent, piece: link.size, ms: Date.now() - started, waits: link.write.stats?.(), size: canvases[0] && [canvases[0].width, canvases[0].height], after, hidden: document.hidden });
+          if (!after.ok) throw notReady(data.awb.number);
           await record([id]);
           done++;
-          if (ids.length > 1) await sleep(500);
         } catch (error) {
-          if (error?.name === 'NetworkError' || error?.name === 'StallError') throw error;
+          if (error?.name === 'NetworkError' || error?.name === 'StallError' || error?.name === 'NotReadyError') {
+            if (done) error.message = 'Printed ' + done + '. ' + error.message;
+            throw error;
+          }
           failed.push(error.message);
         }
       }
       if (ready.length && await systemPrint(ready.flatMap((r) => r.canvases))) { await record(ready.map((r) => r.id)); done = ready.length; }
-      if (done && link?.ask) { show('Printing\u2026'); report('after', await link.ask(ascii('~!T\r\n'), 6000)); }
       if (failed.length) throw new Error((done ? 'Printed ' + done + '. ' : '') + failed.join(' '));
       say(done === 1 ? 'Printed 1 label.' : 'Printed ' + done + ' labels.');
     } catch (error) {
       report('error', { message: String(error?.message || error), name: error?.name });
-      if (link && (error?.name === 'NetworkError' || error?.name === 'StallError')) disconnect();
+      if (link && (error?.name === 'NetworkError' || error?.name === 'StallError' || error?.name === 'NotReadyError')) disconnect();
       busy = false;
       refresh();
       say(problem(error), true);

@@ -172,11 +172,12 @@ export function bostaSummary(d) {
   const done = (d.timeline ?? []).filter((t) => t.done).at(-1)?.value;
   const confirm = d.confirmationStatus?.value ?? d.whatsAppLastMileActions?.orderStatus ?? '';
   // Bosta keeps every created parcel at "Pickup requested" until the courier collects it, so
-  // before pickup show what has really happened: customer confirmation and the printed label.
+  // before pickup show the customer's confirmation. (Bosta's "AWB printed" flag is set by any
+  // download of the bill, including the dashboard's own, so it is not used as "printed".)
   const printed = Boolean(d.latestAWBPrintDate || d.awbPrintCount);
   const waiting = [10, 11, 20].includes(code) || (!code && !done);
   const status = waiting
-    ? [confirm === 'confirmed' ? 'Confirmed' : confirm === 'cancelled' ? 'Cancelled by customer' : 'Waiting for confirmation', printed && 'Printed'].filter(Boolean).join(' \u00b7 ')
+    ? (confirm === 'confirmed' ? 'Confirmed' : confirm === 'cancelled' ? 'Cancelled by customer' : 'Waiting for confirmation')
     : stateLabels[code] ?? (done ? title(done) : d.state?.value ?? 'New');
   const name = (v) => typeof v === 'string' ? v : v?.name ?? v?.nameAr ?? '';
   const a = d.dropOffAddress ?? {};

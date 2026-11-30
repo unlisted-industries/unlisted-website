@@ -1333,10 +1333,12 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   await admin('/admin/print-labels.json', { op: 'stuck', id: ids[0], on: '0' });
   assert.doesNotMatch(await (await admin('/admin/orders')).text(), new RegExp('data-stuck="' + ids[0] + '" checked'));
   // Labels printed from Bosta's own dashboard show as printed here too.
+  // Bosta's "AWB printed" flag (set by any bill download, the dashboard's too) is not "printed".
   bostaPrinted = true;
   const printedInBosta = await (await admin('/admin/orders?order=' + ids[1])).text();
-  assert.match(printedInBosta, /Bosta · Confirmed · Printed/);
-  assert.match(printedInBosta, /Printed 3 times/);
+  assert.match(printedInBosta, /Bosta · Confirmed</);
+  assert.match(printedInBosta, /Not printed yet/);
+  assert.match(await (await admin('/admin/orders')).text(), /Bosta · Confirmed · Printed/);
   assert.doesNotMatch(await db.prepare('SELECT raw FROM order_bosta WHERE order_id=?').bind(ids[1]).first('raw'), /"log"/);
   bostaPrinted = false;
   // Opening the orders list pulls Bosta's latest state for parcels not refreshed in the last minute.
