@@ -59,6 +59,7 @@
     : 'This browser cannot use Bluetooth. Open the dashboard in Chrome on Android or a computer, or choose "Computer printer".';
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
   let link = null; // { kind, name, write(bytes), close() }
+  let showAll = false;
   let busy = false;
 
   // ---------- UI ----------
@@ -89,9 +90,20 @@
   });
   dialog.querySelector('[data-printer-connect]').addEventListener('click', async () => {
     if (!direct()) { save(); refresh(); return dialog.close(); }
-    try { disconnect(); await connect(true); say('Connected: ' + link.name + '.'); }
-    catch (error) { say(problem(error), true); }
+    let message = null;
+    try { disconnect(); await connect(true); }
+    catch (error) { message = problem(error); }
     refresh();
+    if (message) say(message, true); else say('Connected: ' + link.name + '.');
+  });
+  dialog.querySelector('[data-printer-all]')?.addEventListener('click', async () => {
+    showAll = true;
+    let message = null;
+    try { disconnect(); await connect(true); }
+    catch (error) { message = problem(error); }
+    showAll = false;
+    refresh();
+    if (message) say(message, true); else say('Connected: ' + link.name + '.');
   });
   dialog.querySelector('[data-printer-forget]').addEventListener('click', async () => {
     const device = link?.device;
@@ -124,7 +136,10 @@
     }
     let server = null;
     if (device) { try { server = await device.gatt.connect(); } catch { device = null; } }
-    device ??= await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BLE_SERVICES });
+    // Only show printers: Xprinter names (XP-P328B, Xprinter..., Printer001) or printer services.
+    const filters = [...['XP', 'Xp', 'xp', 'Xprinter', 'XPRINTER', 'Printer', 'PRINTER', 'P328', 'P3'].map((namePrefix) => ({ namePrefix })),
+      ...BLE_SERVICES.map((id) => ({ services: [id] }))];
+    device ??= await navigator.bluetooth.requestDevice(showAll ? { acceptAllDevices: true, optionalServices: BLE_SERVICES } : { filters, optionalServices: BLE_SERVICES });
     server ??= await device.gatt.connect();
     let target = null;
     // Some iPhone Bluetooth browsers (Bluefy) only answer lookups by service ID.
@@ -198,6 +213,7 @@
   const usbId = (d) => [d.vendorId, d.productId, d.serialNumber || ''].join(':');
 
   function problem(error) {
+    if (error?.name === 'NotFoundError' && settings.mode === 'bluetooth') return 'Printer not found. Turn it on, close the 4Barcode app, and in iPhone Settings \u2192 Bluetooth tap \u24d8 next to the printer \u2192 Forget. Then try again.';
     if (error?.name === 'NotFoundError') return settings.mode === 'usb'
       ? 'No USB printer found. When the Xprinter driver is installed on Windows, the browser cannot see the printer by USB: choose "Computer printer (driver)" instead.'
       : 'No printer chosen. Turn the printer on (blue light), then press Connect and pick it from the list.';
