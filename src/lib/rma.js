@@ -4,7 +4,7 @@ import { all,isToken,makeToken,sha256,statements,unixNow } from './db.js';
 import { ensureFinance,splitFinanceSql } from './finance-schema.js';
 import { historicalOrder } from './order-history.js';
 import { StoreError,textValue,quantityValue,priceValue } from './http.js';
-import { allocate,portion,eligibility,reasons,rmaStates } from './rma-math.js';
+import { allocate,portion,eligibility,reasons,rmaStates,defectReasons,returnFee } from './rma-math.js';
 import { sendEmail } from './auth.js';
 import { telegramSend } from './order-notifications.js';
 const ready=new WeakSet();
@@ -55,10 +55,10 @@ export async function buildRmaQuote(db,order,form) {
  }
  if(!lines.length)throw new StoreError('Select at least one item. / اختر منتجًا واحدًا على الأقل.');
  const item_value=lines.reduce((n,l)=>n+l.value,0),replacement_value=lines.reduce((n,l)=>n+l.replacement_price*l.quantity,0);
- // Original delivery is refunded for a complete return. Partial-order delivery needs manual review.
+// Original delivery is refunded only for a complete return of a defective or wrong item.
  const full=order.lines.every(l=>lines.find(x=>x.key===l.key)?.quantity===l.quantity&&l.used===0);
- const shipping_refund=kind!=='exchange'&&full&&order.verified?order.shipping:0;
- const fee=elig.statutory?0:p.goodwill_fee;
+ const shipping_refund=defectReasons.has(reason)&&kind!=='exchange'&&full&&order.verified?order.shipping:0;
+ const fee=returnFee(reason);
  return {kind,reason,note,lines,elig,item_value,replacement_value,shipping_refund,fee,settlement:kind==='exchange'?replacement_value-item_value+fee:-(Math.max(0,item_value+shipping_refund-fee)),verified:order.verified&&!order.credit_used,policy:p};
 }
 function eventStatements(db,id,actor,action,detail,email,language='en') {
@@ -89,7 +89,7 @@ export async function submitRma(env,user,form) {
  const saved=[];
  try {
   for(const p of photos){await env.MEDIA.put(p.key,p.bytes,{httpMetadata:{contentType:p.mime}});saved.push(p.key);}
-  const commands=[db.prepare(`INSERT INTO rma_cases(id,digest,source_key,order_reference,email,snapshot,kind,reason,reason_note,language,eligibility,statutory,item_value,shipping_refund,replacement_value,fee,settlement,payment_verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,digest,order.key,order.reference,user.email,JSON.stringify(order),q.kind,q.reason,q.note,language,q.verified?q.elig.code:'evidence_review',Number(q.elig.statutory),q.item_value,q.shipping_refund,q.replacement_value,q.fee,q.settlement,Number(order.paid&&q.verified)),
+  const commands=[db.prepare(`INSERT INTO rma_cases(id,digest,source_key,order_reference,email,snapshot,kind,reason,reason_note,language,eligibility,statutory,item_value,shipping_refund,replacement_value,fee,settlement,payment_verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,digest,order.key,order.reference,user.email,JSON.stringify(order),q.kind,q.reason,q.note,language,q.verified?q.elig.code:'evidence_review',Number(q.elig.statutory&&!q.fee),q.item_value,q.shipping_refund,q.replacement_value,q.fee,q.settlement,Number(order.paid&&q.verified)),
    ...q.lines.map(l=>db.prepare(`INSERT INTO rma_lines(case_id,line_key,source_key,variant_id,title,quantity,purchased,value,replacement_id,replacement_title,replacement_price,unit_cost,replacement_cost) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,l.key,order.key,l.variant_id,l.title,l.quantity,l.purchased,l.value,l.replacement_id,l.replacement_title,l.replacement_price,l.unit_cost??null,l.replacement_cost)),
    ...photos.map(p=>db.prepare('INSERT INTO rma_photos(id,case_id,media_key,mime,size) VALUES(?,?,?,?,?)').bind(p.id,id,p.key,p.mime,p.bytes.length)),
    ...eventStatements(db,id,user.email,'requested',q.verified?'Request received. / تم استلام الطلب.':'Request received for evidence review. / الطلب قيد مراجعة البيانات.',user.email,language)];
@@ -200,11 +200,11 @@ export async function verifyRmaEvidence(env,actor,form) {
   commands.push(db.prepare(`UPDATE rma_lines SET value=?,variant_id=?,unit_cost=? WHERE case_id=? AND line_key=? AND ${guard}`).bind(value,variant,cost,c.id,l.line_key,marker));
  }
  if(item_value+shipping_refund>total-refunded)throw new StoreError('Selected return value exceeds the verified remaining order value.');
- const order={...c.order,total,refunded,delivered_at,paid:!!payment_verified,verified:true},p=await policy(db),e=eligibility(order,c.reason,p),fee=e.statutory?0:c.fee;
+ const order={...c.order,total,refunded,delivered_at,paid:!!payment_verified,verified:true},p=await policy(db),e=eligibility(order,c.reason,p),fee=returnFee(c.reason);
  const settlement=c.kind==='exchange'?c.replacement_value-item_value+fee:-Math.max(0,item_value+shipping_refund-fee);
  await db.batch([
   db.prepare("INSERT INTO rma_events(id,case_id,actor,action,detail) SELECT ?,id,?,'evidence_verified',? FROM rma_cases WHERE id=? AND version=? AND state='requested'").bind(marker,actor,note,c.id,version),
-  db.prepare(`UPDATE rma_cases SET snapshot=?,item_value=?,shipping_refund=?,fee=?,settlement=?,statutory=?,payment_verified=?,eligibility='customer_review',version=version+1,updated_at=unixepoch() WHERE id=? AND version=? AND ${guard}`).bind(JSON.stringify(order),item_value,shipping_refund,fee,settlement,Number(e.statutory),payment_verified,c.id,version,marker),
+  db.prepare(`UPDATE rma_cases SET snapshot=?,item_value=?,shipping_refund=?,fee=?,settlement=?,statutory=?,payment_verified=?,eligibility='customer_review',version=version+1,updated_at=unixepoch() WHERE id=? AND version=? AND ${guard}`).bind(JSON.stringify(order),item_value,shipping_refund,fee,settlement,Number(e.statutory&&!fee),payment_verified,c.id,version,marker),
   ...commands,
   db.prepare(`INSERT INTO rma_mail(event_id,recipient,subject,body) SELECT ?,?,?,? WHERE ${guard}`).bind(marker,c.email,'UNLISTED · Confirm your return amounts',`Please review and confirm your updated return amounts. / يرجى مراجعة مبالغ طلبك وتأكيدها.\nhttps://unlisted-shop.com/returns?request=${c.id}&lang=${c.language}`,marker)
  ]).then(result=>{if(result[0].meta.changes!==1)throw new StoreError('Request changed. Refresh the page.',409);});
