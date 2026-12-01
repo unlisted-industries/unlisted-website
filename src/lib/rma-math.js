@@ -10,6 +10,9 @@ export function portion(value,purchased,used,quantity) {
  return Math.floor(value*(used+quantity)/purchased)-Math.floor(value*used/purchased);
 }
 export const defectReasons=new Set(['defective','wrong_item','not_as_described']);
+// Flat Bosta return/exchange shipping (piasters). Customer pays it unless the item is defective or wrong.
+export const RETURN_SHIPPING_FEE=10000;
+export const returnFee=(reason)=>defectReasons.has(reason)?0:RETURN_SHIPPING_FEE;
 export function eligibility(order,reason,policy,now=Math.floor(Date.now()/1000)) {
  if(order.cancelled)return {code:'cancelled',eligible:false,statutory:false};
  if(!order.delivered_at)return {code:'delivery_review',eligible:true,statutory:true};

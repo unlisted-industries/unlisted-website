@@ -930,7 +930,7 @@ test('RMA portal verifies ownership, quotes exact amounts, stores private photos
  multipart.set('photos',new Blob([new Uint8Array([137,80,78,71,13,10,26,10])],{type:'image/png'}),'proof.png');
  const sent=await web('/api/returns',multipart);assert.match(sent.headers.get('Location'),/sent=1/);
  assert.match((await web('/api/returns',multipart)).headers.get('Location'),/sent=1/);
- const c=await db.prepare('SELECT * FROM rma_cases WHERE id=?').bind(review.request_id).first();assert.equal(c.state,'approved');assert.equal(c.item_value,60000);assert.equal(c.settlement,-60000);assert.equal(c.fee,0);
+ const c=await db.prepare('SELECT * FROM rma_cases WHERE id=?').bind(review.request_id).first();assert.equal(c.state,'approved');assert.equal(c.item_value,60000);assert.equal(c.settlement,-50000);assert.equal(c.fee,10000);
  const photo=await db.prepare('SELECT * FROM rma_photos WHERE case_id=?').bind(c.id).first();assert.equal((await browser()('/admin/returns-photo?id='+photo.id)).status,401);assert.equal((await browser()('/media/'+photo.media_key)).status,404);assert.equal((await admin('/admin/returns-photo?id='+photo.id)).status,200);
  assert.match(await (await browser()('/returns?request='+c.id)).text(),/No account needed/);
  assert.equal((await admin('/admin/returns-action',{id:c.id,version:1,operation:'receive'},{Origin:'https://other.invalid'})).status,403);
@@ -943,7 +943,7 @@ test('RMA portal verifies ownership, quotes exact amounts, stores private photos
  assert.equal((await admin('/admin/finance')).status,200);
 });
 test('RMA reservations survive concurrent submissions without overselling or double restock',async()=>{
- await db.prepare("UPDATE variants SET inventory=1,price=60000 WHERE id='v-exchange'").run();
+ await db.prepare("UPDATE variants SET inventory=1,price=50000 WHERE id='v-exchange'").run();
  const a=await rmaSeed('rma-race-a@example.invalid'),b=await rmaSeed('rma-race-b@example.invalid');
  const ra=await rmaReview(a.web,a.id,'exchange',1,{'replacement:v':'v-exchange'}),rb=await rmaReview(b.web,b.id,'exchange',1,{'replacement:v':'v-exchange'});
  await Promise.all([a.web('/api/returns',ra),b.web('/api/returns',rb)]);
@@ -963,16 +963,16 @@ test('optional store credit is issued once, belongs to verified customer and ret
  assert.match((await web('/api/returns',review)).headers.get('Location'),/sent=1/);
  assert.match((await rmaAction(review.request_id,'receive')).headers.get('Location'),/saved=1/);
  assert.match((await rmaAction(review.request_id,'complete')).headers.get('Location'),/saved=1/);
- const credit=await db.prepare('SELECT * FROM rma_credit WHERE case_id=?').bind(review.request_id).first();assert.equal(credit.balance,68000);
+ const credit=await db.prepare('SELECT * FROM rma_credit WHERE case_id=?').bind(review.request_id).first();assert.equal(credit.balance,50000);
  await web('/api/cart',{variant:'v',quantity:1,action:'add'});
  const fields={name:'Buyer',email:'rma-credit@example.invalid',phone:'01000000000',address:'Test address',city:'Cairo',governorate:'cairo',discount:credit.code,payment_method:'cod'};
  const html=await (await web('/checkout',fields)).text(),f=name=>new RegExp('name="'+name+'" value="([^"]*)"').exec(html)?.[1];
- assert.equal(f('quoted_total'),'8000');
+ assert.equal(f('quoted_total'),'18000');
  const placed=await web('/api/checkout',{...fields,cart_version:f('cart_version'),checkout_key:f('checkout_key'),quoted_total:f('quoted_total')});assert.match(placed.headers.get('Location'),/^\/orders\//);
- assert.equal(await db.prepare('SELECT balance FROM rma_credit WHERE code=?').bind(credit.code).first('balance'),8000);
+ assert.equal(await db.prepare('SELECT balance FROM rma_credit WHERE code=?').bind(credit.code).first('balance'),0);
  const orderId=placed.headers.get('Location').split('/').at(-1);
  assert.match((await admin('/admin/action',{op:'order',area:'orders',id:orderId,operation:'cancel'})).headers.get('Location'),/saved=1/);
- assert.equal(await db.prepare('SELECT balance FROM rma_credit WHERE code=?').bind(credit.code).first('balance'),68000);
+ assert.equal(await db.prepare('SELECT balance FROM rma_credit WHERE code=?').bind(credit.code).first('balance'),50000);
 });
 test('courier booking and Paymob refunds claim each external action once and hold uncertain results',async()=>{
  const {web,id}=await rmaSeed('rma-provider@example.invalid');const review=await rmaReview(web,id);
