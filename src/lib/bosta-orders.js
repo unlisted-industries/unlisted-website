@@ -178,6 +178,7 @@ export function bostaSummary(d) {
   const waiting = [10, 11, 20].includes(code) || (!code && !done);
   const status = waiting
     ? (confirm === 'confirmed' ? 'Confirmed' : confirm === 'cancelled' ? 'Cancelled by customer' : 'Waiting for confirmation')
+    : code === 47 && Number(d.state?.lastExceptionCode) === 3 ? 'Rescheduled'
     : stateLabels[code] ?? (done ? title(done) : d.state?.value ?? 'New');
   const name = (v) => typeof v === 'string' ? v : v?.name ?? v?.nameAr ?? '';
   const a = d.dropOffAddress ?? {};
