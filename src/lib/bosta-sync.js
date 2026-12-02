@@ -25,19 +25,39 @@ export async function bostaHealth(db) {
   const [state, parcels, cycles, entries] = await Promise.all([
     db.prepare('SELECT * FROM bosta_sync_state WHERE id=1').first(),
     all(db.prepare('SELECT tracking,status,checked,error,attempts FROM bosta_sync_parcels ORDER BY tracking')),
-    all(db.prepare('SELECT deposited,collected,fees,net,transfer_ref FROM bosta_wallet_cycles ORDER BY deposited DESC')),
+    all(db.prepare('SELECT deposited,collected,fees,net,transfer_ref,transferred_at FROM bosta_wallet_cycles ORDER BY deposited DESC')),
     all(db.prepare('SELECT * FROM bosta_wallet_statement ORDER BY occurred_on DESC,amount DESC LIMIT 50')),
   ]);
   const fmt=new Intl.DateTimeFormat('sv-SE',{timeZone:'Africa/Cairo'});
   const byDay=new Map();
+  const settlements=new Map();
   for (const cycle of cycles) {
     const day=fmt.format(new Date(cycle.deposited*1000));
     const values=byDay.get(day) || {day,collected:0,fees:0,net:0,transferred:0};
     for (const key of ['collected','fees','net']) values[key]+=cycle[key];
-    if(cycle.transfer_ref) values.transferred+=cycle.net;
+    if(cycle.transfer_ref && cycle.transferred_at) {
+      values.transferred+=cycle.net;
+      const id=cycle.transfer_ref;
+      const entry=settlements.get(id) || {transaction_id:id,occurred_on:fmt.format(new Date(cycle.transferred_at*1000)),category:'Cash-out',amount:0};
+      entry.amount-=cycle.net;
+      settlements.set(id,entry);
+    }
     byDay.set(day,values);
   }
-  return {state,parcels,dates:[...byDay.values()],entries};
+  const dates=[...byDay.values()];
+  const ledger=[...entries];
+  for(const transfer of settlements.values()) {
+    if(!entries.some(e=>e.transaction_id===transfer.transaction_id)) ledger.push(transfer);
+  }
+  for(const d of dates) {
+    for(const [category,amount] of [['Collected Amount Cycles',d.collected],['Bosta Fees',-d.fees]]) {
+      if(amount && !entries.some(e=>e.category===category && e.occurred_on===d.day)) {
+        ledger.push({transaction_id:'Shipment breakdown',occurred_on:d.day,category,amount});
+      }
+    }
+  }
+  ledger.sort((a,b)=>b.occurred_on.localeCompare(a.occurred_on)||b.amount-a.amount);
+  return {state,parcels,dates,entries:ledger};
 }
 
 async function recordFailure(db, tracking, message, attempts, seconds, pause) {
