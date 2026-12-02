@@ -1,3 +1,5 @@
+import { bostaFees } from './bosta-sync.js';
+import { ensureBostaOrders } from './bosta-orders.js';
 import { ensureOperations } from './operations.js';
 import { ensureRma } from './rma.js';
 import { ensureFinance,journal } from './finance.js';
@@ -18,7 +20,7 @@ export async function snapshotCosts(db) {
  if(legacy.length)await db.batch(legacy.map(t=>journal(db,{source:'legacy:'+t.id,day:t.occurred_on,kind:t.kind,category:t.category,drop:t.drop_id,note:t.note,actor:'legacy import',postings:postingsFor(t.kind,t.account,t.amount)})));
 }
 export async function financeReport(db,url) {
- await ensureRma(db);await ensureOperations(db);await snapshotCosts(db);
+ await ensureBostaOrders(db);await ensureRma(db);await ensureOperations(db);await snapshotCosts(db);
  const reportUrl=new URL(url);if(!reportUrl.searchParams.has('days')&&!reportUrl.searchParams.has('start'))reportUrl.searchParams.set('days','all');
  const range=reportingRange(reportUrl);
  const [journals,balances,variants,drops,products,orders,items,returns,history,historyDetails,historicalCosts,attribution,links,prGifts,batches,notifications,settings,meta,audit,imports]=await Promise.all([
@@ -26,7 +28,7 @@ export async function financeReport(db,url) {
  all(db,`SELECT a.account,b.balance,b.reported_on,b.created_at FROM (SELECT 'bank' account UNION ALL SELECT 'cash') a LEFT JOIN finance_balance_reports b ON b.id=(SELECT id FROM finance_balance_reports WHERE account=a.account ORDER BY reported_on DESC,created_at DESC LIMIT 1)`),
  all(db,`SELECT v.*,p.title product,c.unit_cost,d.drop_id,t.threshold,t.target FROM variants v JOIN products p ON p.id=v.product_id LEFT JOIN finance_variant_costs c ON c.variant_id=v.id LEFT JOIN finance_drop_products d ON d.product_id=p.id LEFT JOIN finance_thresholds t ON t.variant_id=v.id WHERE p.status<>'archived' ORDER BY p.title,v.position`),
  all(db,'SELECT * FROM finance_drops ORDER BY created_at DESC'),all(db,"SELECT id,title FROM products WHERE status<>'archived' ORDER BY title"),
- all(db,`SELECT o.*,d.delivered_at,coalesce((SELECT min(created_at) FROM payment_events WHERE order_id=o.id AND state='captured'),(SELECT paid_at FROM finance_payment_dates WHERE order_id=o.id)) paid_at FROM orders o LEFT JOIN order_deliveries d ON d.order_id=o.id`),
+ all(db,`SELECT o.*,coalesce(unixepoch(json_extract(CASE WHEN json_valid(b.raw) THEN b.raw ELSE '{}' END,'$.state.deliveryTime')),d.delivered_at) delivered_at,coalesce((SELECT min(created_at) FROM payment_events WHERE order_id=o.id AND state='captured'),CASE WHEN json_extract(CASE WHEN json_valid(b.raw) THEN b.raw ELSE '{}' END,'$.state.code')=45 AND json_extract(CASE WHEN json_valid(b.raw) THEN b.raw ELSE '{}' END,'$.cod')>0 THEN unixepoch(json_extract(b.raw,'$.state.deliveryTime')) END,(SELECT paid_at FROM finance_payment_dates WHERE order_id=o.id)) paid_at FROM orders o LEFT JOIN order_deliveries d ON d.order_id=o.id LEFT JOIN order_bosta b ON b.order_id=o.id`),
  all(db,`SELECT i.*,v.product_id,coalesce(h.unit_cost,c.unit_cost) unit_cost,c.drop_id FROM order_items i JOIN variants v ON v.id=i.variant_id LEFT JOIN finance_order_costs c ON c.order_id=i.order_id AND c.variant_id=i.variant_id LEFT JOIN finance_historical_costs h ON h.source='website' AND h.order_id=i.order_id AND h.variant_key=i.variant_id`),
  all(db,`SELECT r.*,s.restocked,s.occurred_at restocked_at,x.unit_cost replacement_cost,x.drop_id replacement_drop FROM order_returns r LEFT JOIN finance_return_inventory s ON s.return_id=r.id LEFT JOIN finance_exchange_costs x ON x.return_id=r.id WHERE r.state IN('received','completed')`),
  all(db,'SELECT * FROM shopify_orders'),all(db,'SELECT * FROM shopify_order_details'),all(db,'SELECT * FROM finance_historical_costs'),all(db,'SELECT * FROM finance_order_attribution'),all(db,'SELECT * FROM finance_order_links'),
@@ -104,6 +106,12 @@ export async function financeReport(db,url) {
  const rmaCases=await all(db,"SELECT * FROM rma_cases WHERE state IN('received','completed')");
  const rmaLines=await all(db,'SELECT l.*,v.product_id FROM rma_lines l LEFT JOIN variants v ON v.id=l.variant_id');
  const rmaLedger=await all(db,'SELECT * FROM rma_ledger');
+ const courierWallet=await bostaFees(db);
+ const bostaFeeTracking=new Set(courierWallet.map(c=>c.tracking));
+ for(const c of courierWallet){
+  add('expense',c.fees,dayOf(c.deposited),{category:'courier fees',source:'bosta',order:c.order_id,campaign:attr.get('website:'+c.order_id)||null});
+  clearing-=c.fees+(c.transfer_ref?c.net:0);
+ }
  const rmaShipping=await all(db,'SELECT * FROM rma_shipments WHERE cost>0');
  const creditUses=await all(db,`SELECT u.*,o.status,o.created_at,coalesce(d.delivered_at,o.updated_at) delivered_at FROM rma_credit_uses u JOIN orders o ON o.id=u.order_id LEFT JOIN order_deliveries d ON d.order_id=o.id WHERE u.released=0`);
  for(const use of creditUses)if(use.status==='delivered')add('revenue',use.amount,dayOf(use.delivered_at),{source:'credit_redemption',order:use.order_id});
@@ -126,7 +134,7 @@ export async function financeReport(db,url) {
    }else for(const l of rows)add('product_revenue',-l.value,dayOf(entry.created_at),{product:l.product_id,campaign});
   }
  }
- for(const s of rmaShipping)add('expense',s.cost,dayOf(s.created_at),{category:'shipping',source:'returns',order:s.case_id});
+ for(const s of rmaShipping.filter(s=>s.provider!=='bosta'||!bostaFeeTracking.has(s.tracking)))add('expense',s.cost,dayOf(s.created_at),{category:'shipping',source:'returns',order:s.case_id});
  const storeCreditLiability=await db.prepare('SELECT coalesce(sum(balance),0) amount FROM rma_credit').first('amount');
  customerLiability+=storeCreditLiability;
  for(const j of journals)for(const p of safeJson(j.postings)) {
