@@ -130,7 +130,7 @@ export async function sendOrdersToBosta(env, form, origin = '') {
         } catch { throw new Error('no answer'); }
       };
       let [r, data] = await book(hook);
-      // If Bosta refuses only the status-update address, book without it (the 15-minute sync still tracks it).
+      // Retry a rejected callback URL only when the account-level webhook and background poll can still track the booking.
       if (hook && r.status >= 400 && r.status < 500 && /webhook/i.test(JSON.stringify(data))) [r, data] = await book('');
       if ((r.status >= 400 && r.status < 500) || data.success === false) {
         // Bosta refused it, so nothing was created: release the claim so it can be fixed and resent.
@@ -181,17 +181,31 @@ export function bostaSummary(d) {
     : stateLabels[code] ?? (done ? title(done) : d.state?.value ?? 'New');
   const name = (v) => typeof v === 'string' ? v : v?.name ?? v?.nameAr ?? '';
   const a = d.dropOffAddress ?? {};
-  const cashOut = d.wallet?.cashCycle;
+  const wallet = walletEvidence(d.wallet);
   return {
     status, delivered, code, printed, printedAt: d.latestAWBPrintDate ?? '', awbPrints: d.awbPrintCount ?? (printed ? 1 : 0),
     whatsapp: confirm ? (confirmLabels[confirm] ?? title(confirm)) : '',
     attempts: (d.attemptsCount ?? d.numberOfAttempts ?? 0) + '/3',
-    payment: !d.cod ? 'No cash to collect' : delivered ? (cashOut ? 'Paid out to you' : 'Collected by Bosta') : [46, 48, 49].includes(code) ? 'Not collected' : 'In progress',
+    payment: !d.cod ? 'No cash to collect' : delivered ? (wallet.transferRef ? 'Transfer reported by Bosta' : 'Collected by Bosta') : [46, 48, 49].includes(code) ? 'Not collected' : 'In progress',
     cod: d.cod ?? 0,
     city: name(a.city), districtId: a.district?._id ?? '',
     type: name(d.type) || d.type?.value || '',
     address: [a.firstLine, name(a.district) || a.districtName, name(a.zone), name(a.city)].filter(Boolean).join(' · '),
   };
+}
+
+// Cash cycles are deposits into the courier wallet. A scheduled cash-out is not a transfer.
+export function walletEvidence(wallet) {
+  const cycle = wallet?.cashCycle;
+  const payout = wallet?.cashout;
+  const cents = (value) => /^-?\d+(?:\.\d{1,2})?$/.test(String(value)) ? Math.round(Number(value) * 100) : null;
+  const epoch = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) ? Math.floor(Date.parse(v) / 1000) : null;
+  const transferredAt = epoch(payout?.transferred_at ?? payout?.paid_at);
+  const reference = payout?.transfer_reference ?? payout?.transaction_id;
+  const completed = ['paid','transferred','completed'].includes(String(payout?.status).toLowerCase());
+  return { cycleId: String(cycle?._id ?? ''), deposited: epoch(cycle?.deposited_at),
+    collected: cents(cycle?.cod), fees: cents(cycle?.bosta_fees), net: cents(cycle?.deposited_amt),
+    transferRef: completed && transferredAt && reference ? String(reference) : '', transferredAt };
 }
 
 // Bosta's current record for a booked order.
@@ -200,12 +214,21 @@ export async function bostaDelivery(env, tracking, timeout = 8000) {
   try {
     const r = await fetch('https://app.bosta.co/api/v2/deliveries/business/' + encodeURIComponent(tracking),
       { headers: { Authorization: env.BOSTA_API_KEY }, signal: AbortSignal.timeout(timeout) });
-    if (!r.ok) return { error: 'Bosta did not answer (HTTP ' + r.status + ').' };
-    const d = (await r.json())?.data ?? {};
+    if (!r.ok) {
+      const retry = r.headers.get('Retry-After');
+      const seconds = /^\d+$/.test(retry || '') ? Number(retry) : Math.ceil((Date.parse(retry) - Date.now()) / 1000);
+      return { error: 'Bosta HTTP ' + r.status, http: r.status, retryAfter: seconds > 0 ? seconds : 0 };
+    }
+    const response = await r.json();
+    const d = response?.data;
+    if (response.success === false || !d?.state?.code || (d.trackingNumber && String(d.trackingNumber) !== tracking))
+      return { error: 'Invalid Bosta delivery response' };
     // Keep the saved record small: the activity log only matters for how many times the label was printed.
     const { log, pricing, pickupAddress, returnAddress, holder, insurancePlanInfo, ...keep } = d;
     keep.awbPrintCount = Array.isArray(log) ? log.filter((x) => x?.actionType === 'AWB_PRINTING_LOG').length : 0;
-    return { ...bostaSummary(keep), raw: JSON.stringify(keep).slice(0, 20000) };
+    // Keep valid JSON. Cutting a response in the middle loses the status and wallet on the next read.
+    return { ...bostaSummary(keep), raw: JSON.stringify(keep), wallet: walletEvidence(keep.wallet),
+      deliveryTime: Date.parse(keep.state?.deliveryTime) / 1000 || null };
   } catch { return { error: 'Bosta did not answer.' }; }
 }
 
@@ -224,17 +247,17 @@ export async function bostaStatuses(db, ids) {
 // Save Bosta's record. Delivered by Bosta = order delivered and the cash collected.
 export async function saveBostaRecord(db, orderId, d) {
   if (!d || d.error || !d.status) return;
-  await db.prepare('UPDATE order_bosta SET status=?, raw=?, updated_at=unixepoch() WHERE order_id=?').bind(d.status, d.raw ?? '', orderId).run();
+  const update = db.prepare('UPDATE order_bosta SET status=?, raw=?, updated_at=unixepoch() WHERE order_id=?').bind(d.status, d.raw, orderId);
   if (d.delivered) {
     await ensureReturns(db);
-    await db.batch([
+    await db.batch([update,
       db.prepare("UPDATE orders SET status='delivered', updated_at=unixepoch() WHERE id=? AND status IN ('new','confirmed','shipped')").bind(orderId),
-      db.prepare(`INSERT INTO order_deliveries (order_id, delivered_at) SELECT id, updated_at FROM orders
-        WHERE id=? AND status='delivered' ON CONFLICT (order_id) DO NOTHING`).bind(orderId),
-      db.prepare(`UPDATE orders SET payment_status='paid', updated_at=unixepoch() WHERE id=? AND payment_status='unpaid'
-        AND coalesce((SELECT method FROM order_payment_choices WHERE order_id=orders.id), payment_method)='cod'`).bind(orderId),
+      db.prepare(`INSERT INTO order_deliveries (order_id, delivered_at) SELECT id, coalesce(?,updated_at) FROM orders
+        WHERE id=? AND status='delivered' ON CONFLICT (order_id) DO NOTHING`).bind(d.deliveryTime && Math.floor(d.deliveryTime),orderId),
+      db.prepare(`UPDATE orders SET payment_status='paid', updated_at=unixepoch() WHERE id=? AND status='delivered' AND payment_status='unpaid' AND total=? AND total>0
+        AND coalesce((SELECT method FROM order_payment_choices WHERE order_id=orders.id), payment_method)='cod'`).bind(orderId, Math.round(Number(d.cod)*100)),
     ]);
-  }
+  } else await update.run();
 }
 
 export async function refreshBostaOrder(env, orderId, timeout = 8000) {
@@ -243,31 +266,6 @@ export async function refreshBostaOrder(env, orderId, timeout = 8000) {
   const d = await bostaDelivery(env, row.tracking, timeout);
   await saveBostaRecord(env.DB, orderId, d);
   return d;
-}
-
-// Opening the orders list re-reads, all at once, every listed parcel Bosta has not finished
-// with and that was not refreshed in the last minute, so the list always shows Bosta's state.
-export async function refreshListedBostaOrders(env, ids) {
-  if (!bostaReady(env)) return;
-  await ensureBostaOrders(env.DB);
-  const valid = ids.filter((id) => /^[0-9a-f]{32}$/.test(id)).slice(0, 25);
-  if (!valid.length) return;
-  const rows = await all(env.DB.prepare(`SELECT b.order_id FROM order_bosta b JOIN orders o ON o.id=b.order_id
-    WHERE b.state='booked' AND o.status='shipped' AND b.updated_at < unixepoch()-60
-    AND b.order_id IN (${valid.map(() => '?').join(',')})`).bind(...valid));
-  await Promise.allSettled(rows.map((row) => refreshBostaOrder(env, row.order_id, 4000)));
-}
-
-// Every 5 minutes: refresh every parcel Bosta has not finished with.
-export async function syncBostaOrders(env) {
-  if (!bostaReady(env)) return;
-  await ensureBostaOrders(env.DB);
-  const rows = await all(env.DB.prepare(`SELECT b.order_id FROM order_bosta b JOIN orders o ON o.id=b.order_id
-    WHERE b.state='booked' AND (o.status='shipped' OR (o.status='delivered' AND o.updated_at > unixepoch()-30*86400))
-    ORDER BY b.updated_at LIMIT 40`));
-  for (let i = 0; i < rows.length; i += 8) await Promise.allSettled(rows.slice(i, i + 8).map((row) => refreshBostaOrder(env, row.order_id)));
-  await applyQueuedAreaFixes(env);
-  await cacheBostaAreas(env).catch(() => {});
 }
 
 // Bosta calls this on every status change; we re-read the record from Bosta itself.
