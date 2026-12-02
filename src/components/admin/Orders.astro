@@ -13,7 +13,9 @@ import Pagination from './Pagination.astro';
 import HistoricalOrder from './HistoricalOrder.astro';
 import { returningCustomers } from '../../lib/returning-customers.js';
 import { printStatus } from '../../lib/order-prints.js';
-import { bostaAreaOptions, bostaStatuses, refreshBostaOrder, refreshListedBostaOrders } from '../../lib/bosta-orders.js';
+import { bostaAreaOptions, bostaStatuses, webhookKey } from '../../lib/bosta-orders.js';
+import { bostaHealth } from '../../lib/bosta-sync.js';
+import { cairoDateTime } from '../../lib/content.js';
 import { unifiedOrders, unifiedCustomers, historicalOrder, orderHref, orderReference } from '../../lib/order-history.js';
 const { section } = Astro.props;
 const offset = queryOffset(Astro.url);
@@ -36,7 +38,7 @@ const history = section === 'orders' && id?.startsWith('history:') ? await histo
 const list = order || customerEmail || history ? [] : await queries[section]();
 const chosenMethod = order ? await env.DB.prepare('SELECT method FROM order_payment_choices WHERE order_id=?').bind(order.id).first('method') ?? order.payment_method : '';
 const lines = order ? await orderLines(env.DB, order.id) : [];
-const bosta = order ? await refreshBostaOrder(env, order.id) : null;
+const bosta = order ? (await bostaStatuses(env.DB,[order.id]))[order.id] : null;
 const fresh = order && bosta?.delivered ? await env.DB.prepare('SELECT status, payment_status FROM orders WHERE id=?').bind(order.id).first() : null;
 if (fresh) Object.assign(order, fresh);
 const areaChoices = bosta && !bosta.error && bosta.code <= 20 ? await bostaAreaOptions(env.DB, bosta.city) : [];
@@ -55,7 +57,8 @@ const loyalty = section === 'customers' && !customerEmail && !q && !offset ? awa
 const pct = (v) => Math.round(v * 1000) / 10 + '%';
 const bostaSent = section === 'orders' ? Astro.url.searchParams.get('bosta')?.slice(0, 300) : null;
 const shownOrders = (customerEmail ? customerOrders : list).slice(0, 25);
-if (section === 'orders' && !order) await refreshListedBostaOrders(env, shownOrders.filter((row) => !row.historical).map((row) => row.id));
+const health = section === 'orders' && !order && !history ? await bostaHealth(env.DB) : null;
+const hookToken = health && env.BOSTA_API_KEY && Astro.url.searchParams.get('setup')==='bosta' ? await webhookKey(env) : null;
 const bostaStatus = section === 'orders' ? await bostaStatuses(env.DB, shownOrders.filter((row) => !row.historical).map((row) => row.id)) : {};
 const printed = section === 'orders' ? await printStatus(env.DB, order ? [order.id] : shownOrders.filter((row) => !row.historical).map((row) => row.id)) : {};
 const sendable = (row) => !row.historical && ['new', 'confirmed'].includes(row.status) && !bostaStatus[row.id];
@@ -82,6 +85,14 @@ const actions = order ? [
     {(id || customerEmail) && <a class="quiet-link" href={base}>← Back to {section}</a>}
   </div>
 </div>
+{health && <details class="panel" open={!!hookToken}><summary><strong>Bosta sync</strong> · {health.parcels.some(p=>p.error) ? 'Needs attention' : !health.state.last_ok ? 'Awaiting first sync' : Date.now()/1000-health.state.last_ok>900 ? 'Delayed' : 'Running'} · Last successful check {cairoDateTime(health.state.last_ok)?.replace('T',' ') || 'pending'} Cairo</summary>
+  <p>Background check every five minutes. Latest webhook: {cairoDateTime(health.state.last_hook)?.replace('T',' ') || 'none received'}.</p>
+  {health.state.last_error && <p>Last error: {health.state.last_error} · {cairoDateTime(health.state.last_error_at)}</p>}
+  <div class="table-wrap"><table><thead><tr><th>Bosta tracking</th><th>Shipment</th><th>Last checked (Cairo)</th><th>Error</th></tr></thead><tbody>{health.parcels.map(p=><tr><td>{p.tracking}</td><td>{p.status || 'Pending'}</td><td>{cairoDateTime(p.checked)}</td><td>{p.error || '—'}</td></tr>)}</tbody></table></div>
+  <h3>Wallet cash cycles</h3><div class="table-wrap"><table><thead><tr><th>Deposit date</th><th>Collected</th><th>Fees</th><th>Wallet credit after fees</th><th>Transfer confirmed by courier</th></tr></thead><tbody>{health.dates.map(d=><tr><td>{d.day}</td><td>{money(d.collected,true)}</td><td>{money(d.fees,true)}</td><td>{money(d.net,true)}</td><td>{money(d.transferred,true)}</td></tr>)}</tbody></table></div>
+  {health.entries.length>0 && <><h3>Wallet transactions</h3><ul>{health.entries.map(t=><li>{t.occurred_on} · {t.category} · {money(t.amount,true)} · {t.transaction_id}</li>)}</ul></>}
+  {hookToken && <p>Webhook authorization header: X-Bosta-Token <code data-bosta-setup>{hookToken}</code></p>}
+</details>}
 {history ? <HistoricalOrder order={history} /> : id && !order ? <p>Order was not found.</p> : order ? <>
   <div class="admin-two">
     <section class="panel">

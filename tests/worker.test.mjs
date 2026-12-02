@@ -19,7 +19,7 @@ let failTelegram = false;
 const providerRefunds=[],providerBookings=[],awbCalls=[];
 const fixturePdf=Buffer.from('%PDF-1.4\n'+'x'.repeat(200)).toString('base64');
 let refundTimeout=false;
-let bostaCode=10,bostaPrinted=false;
+let bostaCode=10,bostaPrinted=false,returnThrottled=false,returnSettled=false;
 let runtime, db, admin;
 
 function browser() {
@@ -75,7 +75,13 @@ before(async () => {
       if(url.href==='https://app.bosta.co/api/v2/cities') return Response.json({success:true,data:{list:[{_id:'fixture-cairo',name:'Cairo',nameAr:'القاهرة'},{_id:'fixture-alex',name:'Alexandria'},{_id:'fixture-test',name:'Test city'}]}});
       if(url.href.startsWith('https://app.bosta.co/api/v2/cities/')) return Response.json({success:true,data:[{zoneName:'Fixture zone',districts:[{districtId:'fixture-district',districtName:'Nasr City'}]}]});
       if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/mass-awb?')) { awbCalls.push(url.href); return Response.json({success:true,data:fixturePdf}); }
-      if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/business/fixture-track-')) return Response.json({success:true,data:{type:{code:10,value:'Send'},state:{code:bostaCode,value:bostaCode===45?'Delivered':'Pickup requested'},cod:680,attemptsCount:0,confirmationStatus:{latestSource:'whatsapp',value:'confirmed'},wallet:{cashCycle:null},dropOffAddress:{firstLine:'Test address',city:{name:'Cairo'},district:{name:'Nasr City'}},...(bostaPrinted?{latestAWBPrintDate:'2026-11-29T21:32:28.295Z',log:[{actionType:'CREATE'},{actionType:'AWB_PRINTING_LOG'},{actionType:'AWB_PRINTING_LOG'},{actionType:'AWB_PRINTING_LOG'}]}:{})}});
+      if(url.pathname==='/api/v2/deliveries/business/fixture-return-without-id') {
+        if(returnThrottled)return new Response('',{status:429,headers:{'Retry-After':'600'}});
+        return Response.json({success:true,data:{trackingNumber:'fixture-return-without-id',type:{code:25,value:'Return'},
+          state:{code:46,value:'Returned to business'},cod:0,wallet:{cashCycle:{_id:'r-cycle',deposited_at:'2026-12-01T18:58:02Z',
+          cod:'0.00',bosta_fees:'5.70',deposited_amt:-5.70},cashout:returnSettled?{transaction_id:'fixture-settlement',transaction_date:'2026-12-02T00:00:00Z',amount:'9999.99'}:{next_cashout_date:'2026-12-02'}}}});
+      }
+      if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/business/fixture-track-')) return Response.json({success:true,data:{type:{code:10,value:'Send'},state:{code:bostaCode,value:bostaCode===45?'Delivered':'Pickup requested'},cod:680,attemptsCount:0,confirmationStatus:{latestSource:'whatsapp',value:'confirmed'},wallet:{cashCycle:bostaCode===45?{_id:request.url.split('/').at(-1),cod:'680.00',bosta_fees:'20.52',deposited_amt:659.48,deposited_at:'2026-12-01T18:58:02Z'}:null,cashout:{next_cashout_date:'2026-12-02'}},dropOffAddress:{firstLine:'Test address',city:{name:'Cairo'},district:{name:'Nasr City'}},...(bostaPrinted?{latestAWBPrintDate:'2026-11-29T21:32:28.295Z',log:[{actionType:'CREATE'},{actionType:'AWB_PRINTING_LOG'},{actionType:'AWB_PRINTING_LOG'},{actionType:'AWB_PRINTING_LOG'}]}:{})}});
       if(url.href==='https://app.bosta.co/api/v2/deliveries?apiVersion=1') {
         providerBookings.push(await request.json());return Response.json({success:true,data:{_id:'fixture-booking-'+providerBookings.length,trackingNumber:'fixture-track-'+providerBookings.length,state:{code:10,value:'Pickup requested'}}});
       }
@@ -1309,6 +1315,20 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   assert.match(await (await admin('/admin/orders')).text(), /Bosta · Waiting for confirmation</);
   const order = await db.prepare('SELECT status, tracking FROM orders WHERE id=?').bind(ids[0]).first();
   assert.equal(order.status, 'shipped'); assert.match(order.tracking, /^fixture-track-/);
+  let seq=0;
+  async function hook(id) {
+    const tracking=await db.prepare('SELECT tracking FROM order_bosta WHERE order_id=?').bind(id).first('tracking');
+    const event={trackingNumber:tracking,state:bostaCode,timeStamp:++seq};
+    const send=()=>runtime.dispatchFetch(booking.webhookUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(event)});
+    assert.equal((await send()).status,202);
+    for(let i=0;i<100;i++){
+      const parcel=await db.prepare('SELECT checked,lease,due,event_key FROM bosta_sync_parcels WHERE tracking=?').bind(tracking).first();
+      if(parcel?.checked && !parcel.lease && parcel.due>0 && JSON.parse(parcel.event_key)[0]===seq) break;
+      await new Promise(r=>setTimeout(r,10));
+    }
+    return send;
+  }
+  await hook(ids[0]);
   const detail = await (await admin('/admin/orders?order=' + ids[0])).text();
   assert.match(detail, /Bosta type<\/dt><dd>Send/); assert.match(detail, /Bosta · Confirmed</);
   assert.match(detail, /WhatsApp confirmation<\/dt><dd>Confirmed/); assert.match(detail, /COD · In progress/);
@@ -1343,17 +1363,22 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   // Labels printed from Bosta's own dashboard show as printed here too.
   // Bosta's "AWB printed" flag (set by any bill download, the dashboard's too) is not "printed".
   bostaPrinted = true;
+  await hook(ids[1]);
   const printedInBosta = await (await admin('/admin/orders?order=' + ids[1])).text();
   assert.match(printedInBosta, /Bosta · Confirmed</);
   assert.match(printedInBosta, /Not printed yet/);
   assert.match(await (await admin('/admin/orders')).text(), /Bosta · Confirmed · Printed/);
   assert.doesNotMatch(await db.prepare('SELECT raw FROM order_bosta WHERE order_id=?').bind(ids[1]).first('raw'), /"log"/);
   bostaPrinted = false;
-  // Opening the orders list pulls Bosta's latest state for parcels not refreshed in the last minute.
+  // A background run updates the parcel before the dashboard is opened.
   bostaCode = 21;
-  await db.prepare('UPDATE order_bosta SET updated_at=unixepoch()-120 WHERE order_id IN (?,?)').bind(ids[0], ids[1]).run();
+  await db.prepare('UPDATE bosta_sync_parcels SET due=0').run();
+  await (await runtime.getWorker()).scheduled({cron:'*/5 * * * *'});
   assert.match(await (await admin('/admin/orders')).text(), /Bosta · Picked up/);
   bostaCode = 45;
+  const duplicate=await hook(ids[0]);
+  assert.equal((await duplicate()).status,202);
+  assert.equal(await db.prepare("SELECT count(*) FROM bosta_wallet_cycles WHERE fees=2052 AND transfer_ref=''").first('count(*)'),1);
   const done = await (await admin('/admin/orders?order=' + ids[0])).text();
   assert.match(done, /Bosta · Delivered/); assert.match(done, /COD · Collected by Bosta/);
   assert.deepEqual({ ...await db.prepare('SELECT status, payment_status FROM orders WHERE id=?').bind(ids[0]).first() }, { status: 'delivered', payment_status: 'paid' });
@@ -1383,4 +1408,35 @@ test('a trusted device opens the dashboard without a password; others still need
   const id = await db.prepare("SELECT id FROM admin_devices WHERE name='Phone'").first('id');
   await admin('/admin/device-action', { op: 'remove', id });
   assert.equal((await phone('/admin')).headers.get('Location'), '/admin/login');
+});
+
+test('scheduled Bosta reconciliation retries a tracking-only return and counts its fee once',async()=>{
+  const {web,id}=await rmaSeed('bosta-return-retry@example.invalid');
+  const review=await rmaReview(web,id);
+  await web('/api/returns',review);
+  const tracking='fixture-return-without-id';
+  await db.prepare("INSERT INTO rma_shipments(case_id,direction,provider,tracking,status) VALUES(?,'return','bosta',?,'In progress')")
+    .bind(review.request_id,tracking).run();
+  const cron=async()=> (await runtime.getWorker()).scheduled({cron:'*/5 * * * *'});
+  returnThrottled=true;
+  try {
+    await cron();
+    const q=await db.prepare('SELECT attempts,error,due-unixepoch() retry FROM bosta_sync_parcels WHERE tracking=?').bind(tracking).first();
+    assert.equal(q.attempts,1);assert.match(q.error,/429/);assert.ok(q.retry>=595);
+    await cron();
+    assert.equal(await db.prepare('SELECT attempts FROM bosta_sync_parcels WHERE tracking=?').bind(tracking).first('attempts'),1);
+  } finally {returnThrottled=false;}
+  await db.batch([db.prepare('UPDATE bosta_sync_state SET pause_until=0 WHERE id=1'),
+    db.prepare('UPDATE bosta_sync_parcels SET due=0 WHERE tracking=?').bind(tracking)]);
+  await cron();
+  assert.equal(await db.prepare('SELECT status FROM rma_shipments WHERE tracking=?').bind(tracking).first('status'),'Returned to you');
+  assert.deepEqual({...await db.prepare('SELECT fees,net,transfer_ref FROM bosta_wallet_cycles WHERE tracking=?').bind(tracking).first()},
+    {fees:570,net:-570,transfer_ref:''});
+  returnSettled=true;
+  await db.prepare('UPDATE bosta_sync_parcels SET due=0 WHERE tracking=?').bind(tracking).run();
+  await cron();
+  assert.equal(await db.prepare('SELECT count(*) AS n FROM bosta_wallet_cycles WHERE tracking=?').bind(tracking).first('n'),1);
+  const cycle=await db.prepare('SELECT net,transfer_ref FROM bosta_wallet_cycles WHERE tracking=?').bind(tracking).first();
+  assert.equal(cycle.transfer_ref,'fixture-settlement');assert.equal(cycle.net,-570);
+  assert.match(await (await admin('/admin/orders')).text(),/fixture-settlement/);
 });
