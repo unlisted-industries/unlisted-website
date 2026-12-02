@@ -19,7 +19,7 @@ let failTelegram = false;
 const providerRefunds=[],providerBookings=[],awbCalls=[];
 const fixturePdf=Buffer.from('%PDF-1.4\n'+'x'.repeat(200)).toString('base64');
 let refundTimeout=false;
-let bostaCode=10,bostaPrinted=false,returnThrottled=false;
+let bostaCode=10,bostaPrinted=false,returnThrottled=false,returnSettled=false;
 let runtime, db, admin;
 
 function browser() {
@@ -79,7 +79,7 @@ before(async () => {
         if(returnThrottled)return new Response('',{status:429,headers:{'Retry-After':'600'}});
         return Response.json({success:true,data:{trackingNumber:'fixture-return-without-id',type:{code:25,value:'Return'},
           state:{code:46,value:'Returned to business'},cod:0,wallet:{cashCycle:{_id:'r-cycle',deposited_at:'2026-12-01T18:58:02Z',
-          cod:'0.00',bosta_fees:'5.70',deposited_amt:-5.70},cashout:{next_cashout_date:'2026-12-02'}}}});
+          cod:'0.00',bosta_fees:'5.70',deposited_amt:-5.70},cashout:returnSettled?{transaction_id:'fixture-settlement',transaction_date:'2026-12-02T00:00:00Z',amount:'9999.99'}:{next_cashout_date:'2026-12-02'}}}});
       }
       if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/business/fixture-track-')) return Response.json({success:true,data:{type:{code:10,value:'Send'},state:{code:bostaCode,value:bostaCode===45?'Delivered':'Pickup requested'},cod:680,attemptsCount:0,confirmationStatus:{latestSource:'whatsapp',value:'confirmed'},wallet:{cashCycle:bostaCode===45?{_id:request.url.split('/').at(-1),cod:'680.00',bosta_fees:'20.52',deposited_amt:659.48,deposited_at:'2026-12-01T18:58:02Z'}:null,cashout:{next_cashout_date:'2026-12-02'}},dropOffAddress:{firstLine:'Test address',city:{name:'Cairo'},district:{name:'Nasr City'}},...(bostaPrinted?{latestAWBPrintDate:'2026-11-29T21:32:28.295Z',log:[{actionType:'CREATE'},{actionType:'AWB_PRINTING_LOG'},{actionType:'AWB_PRINTING_LOG'},{actionType:'AWB_PRINTING_LOG'}]}:{})}});
       if(url.href==='https://app.bosta.co/api/v2/deliveries?apiVersion=1') {
@@ -1409,6 +1409,7 @@ test('a trusted device opens the dashboard without a password; others still need
   await admin('/admin/device-action', { op: 'remove', id });
   assert.equal((await phone('/admin')).headers.get('Location'), '/admin/login');
 });
+
 test('scheduled Bosta reconciliation retries a tracking-only return and counts its fee once',async()=>{
   const {web,id}=await rmaSeed('bosta-return-retry@example.invalid');
   const review=await rmaReview(web,id);
@@ -1431,7 +1432,11 @@ test('scheduled Bosta reconciliation retries a tracking-only return and counts i
   assert.equal(await db.prepare('SELECT status FROM rma_shipments WHERE tracking=?').bind(tracking).first('status'),'Returned to you');
   assert.deepEqual({...await db.prepare('SELECT fees,net,transfer_ref FROM bosta_wallet_cycles WHERE tracking=?').bind(tracking).first()},
     {fees:570,net:-570,transfer_ref:''});
+  returnSettled=true;
   await db.prepare('UPDATE bosta_sync_parcels SET due=0 WHERE tracking=?').bind(tracking).run();
   await cron();
   assert.equal(await db.prepare('SELECT count(*) AS n FROM bosta_wallet_cycles WHERE tracking=?').bind(tracking).first('n'),1);
+  const cycle=await db.prepare('SELECT net,transfer_ref FROM bosta_wallet_cycles WHERE tracking=?').bind(tracking).first();
+  assert.equal(cycle.transfer_ref,'fixture-settlement');assert.equal(cycle.net,-570);
+  assert.match(await (await admin('/admin/orders')).text(),/fixture-settlement/);
 });
