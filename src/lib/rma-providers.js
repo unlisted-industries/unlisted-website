@@ -119,7 +119,7 @@ export async function recordRmaOperation(env,actor,form) {
 }
 export async function syncRmaTracking(env) {
  await ensureRma(env.DB);const db=env.DB;
- const rows=await all(db.prepare("SELECT s.* FROM rma_shipments s JOIN rma_cases c ON c.id=s.case_id WHERE s.provider_id<>'' AND c.state IN('approved','received') ORDER BY s.updated_at LIMIT 10"));
+ const rows=await all(db.prepare("SELECT s.* FROM rma_shipments s JOIN rma_cases c ON c.id=s.case_id WHERE s.provider<>'bosta' AND s.provider_id<>'' AND c.state IN('approved','received') ORDER BY s.updated_at LIMIT 10"));
  for(const s of rows)try {
   const enabled=s.provider==='bosta'?env.BOSTA_API_KEY:s.provider==='shipblu'?env.SHIPBLU_API_KEY:null;if(!enabled)continue;
   const path=s.provider==='bosta'?'https://app.bosta.co/api/v2/deliveries/business/'+encodeURIComponent(s.tracking):'https://api.shipblu.com/api/v1/'+(s.direction==='return'?'returns/':'delivery-orders/')+encodeURIComponent(s.provider_id)+'/';
