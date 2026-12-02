@@ -200,12 +200,11 @@ export function walletEvidence(wallet) {
   const payout = wallet?.cashout;
   const cents = (value) => /^-?\d+(?:\.\d{1,2})?$/.test(String(value)) ? Math.round(Number(value) * 100) : null;
   const epoch = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) ? Math.floor(Date.parse(v) / 1000) : null;
-  const transferredAt = epoch(payout?.transferred_at ?? payout?.paid_at);
-  const reference = payout?.transfer_reference ?? payout?.transaction_id;
-  const completed = ['paid','transferred','completed'].includes(String(payout?.status).toLowerCase());
+  const transferredAt = epoch(payout?.transaction_date);
+  const reference = payout?.transaction_id;
   return { cycleId: String(cycle?._id ?? ''), deposited: epoch(cycle?.deposited_at),
     collected: cents(cycle?.cod), fees: cents(cycle?.bosta_fees), net: cents(cycle?.deposited_amt),
-    transferRef: completed && transferredAt && reference ? String(reference) : '', transferredAt };
+    transferRef: transferredAt && reference ? String(reference) : '', transferredAt };
 }
 
 // Bosta's current record for a booked order.
