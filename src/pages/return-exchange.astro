@@ -26,7 +26,7 @@ if (Astro.request.method === 'POST') {
 }
 const open = order?.exchanges?.find((x) => !['received', 'cancelled'].includes(x.state));
 ---
-<Store title="Return & Exchange" noIndex>
+<Store title="Return & Exchange Policy" noIndex>
   <section class="rx-page">
     <span class="rx-eyebrow">UNLISTED · AFTER YOUR ORDER</span>
     <h1>RETURN &amp; EXCHANGE</h1>
@@ -81,7 +81,7 @@ const open = order?.exchanges?.find((x) => !['received', 'cancelled'].includes(x
         <li>Exchange: Bosta brings your new size and takes the old one in the same visit.</li>
         <li>Return: Bosta picks up the item. After we check it, we send your refund within 2–3 days.</li>
       </ul>
-      <p>Questions? <a href="/pages/contact">Contact us</a>. Delivery info: <a href="/pages/shipping">Shipping policy</a>.</p>
+      <p>Questions? <a href="/pages/contact">Contact us</a>.</p>
     </div>
   </section>
 </Store>
