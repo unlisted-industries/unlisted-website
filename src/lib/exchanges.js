@@ -6,7 +6,7 @@ import { limitRequest } from './auth.js';
 // Simple Bosta exchanges and returns.
 // Exchange = Bosta type 30: one trip delivers the new size and picks up the old one.
 // Return   = Bosta type 25: the courier picks the item up from the customer.
-export const ensureExchanges = initializeTables(`CREATE TABLE IF NOT EXISTS exchanges (
+const ensureTable = initializeTables(`CREATE TABLE IF NOT EXISTS exchanges (
   id TEXT PRIMARY KEY,
   order_id TEXT NOT NULL,
   order_number INTEGER,
@@ -26,8 +26,17 @@ export const ensureExchanges = initializeTables(`CREATE TABLE IF NOT EXISTS exch
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE INDEX IF NOT EXISTS exchanges_order ON exchanges(order_id);
 CREATE INDEX IF NOT EXISTS exchanges_state ON exchanges(state)`);
+const migrated = new WeakSet();
+export async function ensureExchanges(db) {
+  await ensureTable(db);
+  if (migrated.has(db)) return;
+  // The cash amount currently set on Bosta, so a fee change can be pushed to Bosta.
+  try { await db.prepare('ALTER TABLE exchanges ADD COLUMN bosta_cod INTEGER').run(); }
+  catch (error) { if (!/duplicate column/i.test(String(error?.message))) throw error; }
+  migrated.add(db);
+}
 
-export const DEFAULT_FEE = 10000; // 100 EGP flat, paid by the customer.
+export const DEFAULT_FEE = 9900; // 99 EGP flat, paid by the customer.
 export const stateLabels = {
   requested: 'New request', queued: 'Sending to Bosta', booking: 'Sending to Bosta', booked: 'Booked on Bosta',
   failed: 'Bosta refused it', review: 'Check Bosta', received: 'Old items received', cancelled: 'Cancelled',
@@ -183,8 +192,8 @@ export async function bookExchange(env, id) {
   const take = parseLines(x).filter((l) => l.to_variant_id).map((l) =>
     db.prepare('UPDATE variants SET inventory=max(0, inventory-?) WHERE id=? AND inventory IS NOT NULL').bind(l.quantity, l.to_variant_id));
   await db.batch([
-    db.prepare(`UPDATE exchanges SET state='booked', provider_id=?, tracking=?, status='New', detail='', stock_taken=?, updated_at=unixepoch() WHERE id=?`)
-      .bind(String(body._id || ''), tracking, take.length ? 1 : 0, id),
+    db.prepare(`UPDATE exchanges SET state='booked', provider_id=?, tracking=?, status='New', detail='', stock_taken=?, bosta_cod=?, updated_at=unixepoch() WHERE id=?`)
+      .bind(String(body._id || ''), tracking, take.length ? 1 : 0, payload.cod * 100, id),
     ...take,
   ]);
   await alert(env, `✅ Bosta ${x.kind} booked · order #${order.number} · tracking ${tracking}` + (x.kind === 'exchange' ? `\nCustomer pays ${x.fee / 100} EGP to the courier.` : ''));
@@ -207,6 +216,14 @@ export async function manageExchange(env, form) {
     }
     await db.prepare(`UPDATE exchanges SET state='queued', updated_at=unixepoch() WHERE id=?`).bind(id).run();
     return bookExchange(env, id);
+  }
+  if (op === 'fee') {
+    if (x.state !== 'booked' || x.kind !== 'exchange') throw new StoreError('Only a booked exchange can change its fee here.');
+    const fee = Math.round(Number(form.get('fee')) * 100);
+    if (!Number.isFinite(fee) || fee < 0 || fee > 500000) throw new StoreError('Check the fee.');
+    await db.prepare('UPDATE exchanges SET fee=?, updated_at=unixepoch() WHERE id=?').bind(fee, id).run();
+    await pushFee(env, { ...x, fee });
+    return;
   }
   if (op === 'tracking') {
     const tracking = String(form.get('tracking') || '').trim();
@@ -234,12 +251,33 @@ export async function manageExchange(env, form) {
   throw new StoreError('Unknown action.');
 }
 
+// Changes the cash the courier collects on a booked exchange.
+async function pushFee(env, x) {
+  if (!bostaReady(env) || !x.provider_id || x.bosta_cod === x.fee) return;
+  let ok = false, why = '';
+  try {
+    const r = await fetch('https://app.bosta.co/api/v2/deliveries/' + encodeURIComponent(x.provider_id), {
+      method: 'PUT', headers: { Authorization: env.BOSTA_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cod: x.fee / 100 }), signal: AbortSignal.timeout(15000),
+    });
+    const data = await r.json().catch(() => ({}));
+    ok = r.ok && data.success !== false;
+    why = ok ? '' : String(data?.message || 'HTTP ' + r.status).slice(0, 200);
+  } catch { why = 'No answer from Bosta'; }
+  await env.DB.prepare('UPDATE exchanges SET bosta_cod=?, detail=?, updated_at=unixepoch() WHERE id=?')
+    .bind(ok ? x.fee : x.bosta_cod, ok ? '' : 'Fee not changed on Bosta: ' + why, x.id).run();
+  if (!ok) throw new StoreError('Bosta did not change the amount: ' + why);
+}
+
 // Cron: send queued requests and refresh Bosta status of booked ones.
 export async function runExchanges(env) {
   if (!bostaReady(env)) return;
   await ensureExchanges(env.DB);
   for (const { id } of await all(env.DB.prepare(`SELECT id FROM exchanges WHERE state='queued' ORDER BY created_at LIMIT 5`))) {
     try { await bookExchange(env, id); } catch { /* State and reason are saved on the row. */ }
+  }
+  for (const x of await all(env.DB.prepare(`SELECT * FROM exchanges WHERE state='booked' AND bosta_cod IS NOT NULL AND bosta_cod<>fee AND detail NOT LIKE 'Fee not changed%' LIMIT 5`))) {
+    try { await pushFee(env, x); } catch { /* Reason saved on the row. */ }
   }
   for (const x of await all(env.DB.prepare(`SELECT id, tracking, status FROM exchanges WHERE state='booked' AND tracking<>'' AND updated_at < unixepoch()-1500 ORDER BY updated_at LIMIT 10`))) {
     const d = await bostaDelivery(env, x.tracking);
