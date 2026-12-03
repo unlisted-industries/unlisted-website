@@ -83,3 +83,7 @@ body.store-menu-open { overflow: hidden; }
 .card-marks svg { display:block; padding:2px 4px; border:1px solid #e3e5e9; background:#fff; border-radius:3px; box-sizing:content-box; height:16px; width:auto; }
 .store-checkout .paymob-secure { display:flex; align-items:center; gap:5px; margin:8px 0 0; font-size:11px; color:var(--muted); }
 .store-checkout .paymob-secure strong { color:var(--navy); letter-spacing:.02em; }
+
+/* Hamburger: three equal bars. */
+.menu-btn { width: 24px; height: 24px; padding: 0; display: inline-flex; flex-direction: column; justify-content: center; gap: 5px; }
+.menu-btn i, .menu-btn i:last-child { display: block; width: 22px; height: 2px; margin: 0; border-radius: 1px; background: var(--navy); }

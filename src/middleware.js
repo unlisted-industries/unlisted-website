@@ -4,7 +4,7 @@ import { ensureWorkspace } from './lib/workspace-schema.js';
 import { saleEndsAt } from './lib/offers.js';
 import { recordVisitor } from './lib/live-visitors.js';
 
-const protectedPaths = /^(?:\/(?:returns|admin|account|orders|api|cart|checkout|payment-test)(?:\/|$))/;
+const protectedPaths = /^(?:\/(?:returns|return-exchange|admin|account|orders|api|cart|checkout|payment-test)(?:\/|$))/;
 const storefrontPaths = /^\/(?:$|offers$|products\/|collections\/|pages\/)/;
 
 export const onRequest = defineMiddleware(async (context, next) => {

@@ -1440,3 +1440,34 @@ test('scheduled Bosta reconciliation retries a tracking-only return and counts i
   assert.equal(cycle.transfer_ref,'fixture-settlement');assert.equal(cycle.net,-570);
   assert.match(await (await admin('/admin/orders')).text(),/fixture-settlement/);
 });
+
+test('return & exchange page needs matching email and order number; owner books a Bosta exchange once',async()=>{
+ const email='swap@example.invalid';
+ const {id}=await rmaSeed(email,1);
+ await db.batch([db.prepare("INSERT OR IGNORE INTO variants (id, product_id, title, price, inventory) VALUES ('vL','p','L',60000,5)")]);
+ const number=await db.prepare('SELECT number FROM orders WHERE id=?').bind(id).first('number');
+ const web=browser();
+ assert.match(await (await web('/return-exchange')).text(),/Find your order/);
+ assert.match(await (await web('/return-exchange',{step:'find',email:'other@example.invalid',number:String(number)})).text(),/could not find an order/);
+ const found=await (await web('/return-exchange',{step:'find',email:email.toUpperCase(),number:'#'+number})).text();
+ assert.match(found,/Exchange size/);assert.match(found,/name="to_v"/);
+ const sent=await (await web('/return-exchange',{step:'submit',email,number:String(number),kind:'exchange',pick_v:'on',to_v:'vL'})).text();
+ assert.match(sent,/Request received/);
+ assert.match(await (await web('/return-exchange',{step:'submit',email,number:String(number),kind:'exchange',pick_v:'on',to_v:'vL'})).text(),/already has an open request/);
+ const x=await db.prepare("SELECT * FROM exchanges WHERE order_id=?").bind(id).first();
+ assert.equal(x.state,'requested');
+ assert.equal((await browser()('/admin/exchanges-action',{id:x.id,op:'send'})).status,401);
+ const before=providerBookings.length;
+ const res=await admin('/admin/exchanges-action',{id:x.id,op:'send',fee:'100'});
+ assert.match(res.headers.get('Location'),/booked=fixture-track-/);
+ assert.equal(providerBookings.length,before+1);
+ const booking=providerBookings.at(-1);
+ assert.equal(booking.type,30);assert.equal(booking.cod,100);assert.ok(booking.returnSpecs);
+ assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='vL'").first('inventory'),4);
+ assert.match((await admin('/admin/exchanges-action',{id:x.id,op:'send'})).headers.get('Location'),/error=/);
+ assert.equal(providerBookings.length,before+1);
+ const inv=await db.prepare("SELECT inventory FROM variants WHERE id='v'").first('inventory');
+ await admin('/admin/exchanges-action',{id:x.id,op:'received',restock:'on'});
+ assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='v'").first('inventory'),inv+1);
+ assert.match(await (await admin('/admin/exchanges')).text(),/Old items received/);
+});
