@@ -8,7 +8,11 @@ import { safeLink } from '../lib/content.js';
 const { title, description = 'A Matter of Taste.', noIndex = false, lang = 'en', offerNow = Date.now() } = Astro.props;
 const [store, count] = await Promise.all([getSettings(Astro, env.DB), cartCount(env.DB, Astro)]);
 const collections = store.navigation.filter((link) => link.group === 'collections' && safeLink(link.url));
-const navigation = store.navigation.filter((link) => link.group !== 'collections' && safeLink(link.url) && !/size[ -]?guide/i.test(link.label) && link.url !== '#SizeGuide');
+const baseNavigation = store.navigation.filter((link) => link.group !== 'collections' && safeLink(link.url) && !/size[ -]?guide/i.test(link.label) && link.url !== '#SizeGuide');
+// Shipping and returns are split: Return & Exchange first, then Shipping Policy.
+const navigation = baseNavigation.flatMap((link) => link.url === '/pages/shipping'
+  ? [{ ...link, label: 'Return & Exchange', url: '/return-exchange' }, { ...link, label: 'Shipping Policy' }]
+  : link.url === '/return-exchange' ? [] : [link]);
 const supportOrder = ['/pages/contact', '/pages/shipping', '/pages/about-us'];
 const support = supportOrder.flatMap((url) => navigation.filter((link) => link.url === url));
 ---
