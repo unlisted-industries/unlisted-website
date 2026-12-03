@@ -1,23 +1,29 @@
 ---
 import { env } from 'cloudflare:workers';
 import Store from '../layouts/Store.astro';
-import { verifiedOrder, chosenLines, createExchange } from '../lib/exchanges.js';
+import { verifiedOrder, chosenLines, createExchange, sendCustomerRequest, stateLabels, DEFAULT_FEE, WINDOW_DAYS } from '../lib/exchanges.js';
+import { bostaReady } from '../lib/bosta-orders.js';
 import { formData, StoreError } from '../lib/http.js';
 import { money } from '../lib/content.js';
 
-let order = null, error = '', done = '', email = '', number = '', kind = 'exchange';
+let order = null, error = '', done = '', phone = '', number = Astro.url.searchParams.get('number')?.replace(/[^\d٠-٩۰-۹]/g, '').slice(0, 12) ?? '', kind = 'exchange';
 if (Astro.request.method === 'POST') {
   try {
     const form = await formData(Astro.request);
-    email = String(form.get('email') || '').trim(); number = String(form.get('number') || '').trim();
+    phone = String(form.get('phone') || '').trim().slice(0, 24); number = String(form.get('number') || '').trim().slice(0, 12);
     kind = form.get('kind') === 'return' ? 'return' : 'exchange';
-    order = await verifiedOrder(env, Astro.request, email, number);
+    order = await verifiedOrder(env, Astro.request, phone, number);
     if (form.get('step') === 'submit') {
       const lines = chosenLines(order, form, kind);
-      await createExchange(env, order, { kind, lines, note: String(form.get('note') || '').trim() });
-      done = kind === 'exchange'
-        ? 'Request received. We will confirm it and send Bosta to swap your items.'
-        : 'Request received. We will confirm it and send Bosta to pick up your items.';
+      // Approved straight away and booked on Bosta; without Bosta it waits for the owner.
+      const auto = bostaReady(env);
+      const id = await createExchange(env, order, { kind, lines, note: String(form.get('note') || '').trim(), queue: auto });
+      const tracking = auto ? await sendCustomerRequest(env, id) : '';
+      done = tracking
+        ? (kind === 'exchange'
+          ? `Your exchange is confirmed and booked with Bosta (tracking ${tracking}). The courier will bring your new size and take the old one in the same visit. Please pay ${money(DEFAULT_FEE, true)} to the courier.`
+          : `Your return is confirmed and booked with Bosta (tracking ${tracking}). The courier will pick up your item. After we check it, we send your refund within 2–3 days.`)
+        : 'Your request is received. We are booking the Bosta courier and will contact you soon.';
       order = null;
     }
   } catch (e) {
@@ -26,7 +32,7 @@ if (Astro.request.method === 'POST') {
 }
 const open = order?.exchanges?.find((x) => !['received', 'cancelled'].includes(x.state));
 ---
-<Store title="Return & Exchange Policy" noIndex>
+<Store title="Return & Exchange" noIndex>
   <section class="rx-page">
     <span class="rx-eyebrow">UNLISTED · AFTER YOUR ORDER</span>
     <h1>RETURN &amp; EXCHANGE</h1>
@@ -37,19 +43,21 @@ const open = order?.exchanges?.find((x) => !['received', 'cancelled'].includes(x
       <form method="post" class="rx-card form">
         <input type="hidden" name="step" value="find" />
         <h2>Find your order</h2>
-        <p>Enter the email you used when you ordered and your order number.</p>
-        <label>Email<input name="email" type="email" autocomplete="email" required maxlength="254" value={email} /></label>
-        <label>Order number<input name="number" inputmode="numeric" required maxlength="12" placeholder="e.g. 4" value={number} /></label>
+        <p>Enter the phone number you used when you ordered and your order number.</p>
+        <label>Phone number<input name="phone" type="tel" inputmode="tel" autocomplete="tel" required maxlength="24" placeholder="01xxxxxxxxx" value={phone} /></label>
+        <label>Order number<input name="number" inputmode="numeric" required maxlength="12" placeholder="e.g. 12" value={number} /></label>
         <button class="btn">FIND MY ORDER</button>
       </form>
     ) : open ? (
-      <div class="rx-card"><h2>Order #{order.number}</h2><p>This order already has an open request. We will contact you soon.</p></div>
+      <div class="rx-card"><h2>Order #{order.number}</h2>
+        <p>This order already has {open.kind === 'exchange' ? 'an exchange' : 'a return'} in progress: <strong>{stateLabels[open.state]}</strong>{open.tracking && <> · Bosta tracking <strong>{open.tracking}</strong>{open.status && ' · ' + open.status}</>}.</p>
+        <p class="rx-small">Questions? <a href="/pages/contact">Contact us</a>.</p></div>
     ) : order.status !== 'delivered' ? (
       <div class="rx-card"><h2>Order #{order.number}</h2><p>You can request a return or exchange once your order is delivered.</p></div>
     ) : (
       <form method="post" class="rx-card form">
         <input type="hidden" name="step" value="submit" />
-        <input type="hidden" name="email" value={email} />
+        <input type="hidden" name="phone" value={phone} />
         <input type="hidden" name="number" value={number} />
         <h2>Order #{order.number}</h2>
         <fieldset class="rx-kind">
@@ -67,7 +75,7 @@ const open = order?.exchanges?.find((x) => !['received', 'cancelled'].includes(x
           </div>
         ))}
         <label>Anything we should know? (optional)<textarea name="note" rows="3" maxlength="800"></textarea></label>
-        <p class="rx-small">A flat fee of {money(9900, true)} applies. For exchanges you pay it to the courier when he brings your new size. For returns it is taken from your refund.</p>
+        <p class="rx-small">A flat fee of {money(DEFAULT_FEE, true)} applies. For exchanges you pay it to the courier when he brings your new size. For returns it is taken from your refund. Your request is confirmed right away and Bosta is booked for you.</p>
         <button class="btn">SEND REQUEST</button>
       </form>
     )}
@@ -75,7 +83,7 @@ const open = order?.exchanges?.find((x) => !['received', 'cancelled'].includes(x
     <div class="rx-card rx-policy">
       <h2>Our policy</h2>
       <ul>
-        <li>Request within 14 days of delivery.</li>
+        <li>Request within {WINDOW_DAYS} days of delivery.</li>
         <li>Items must be unworn, unwashed and like new, with tags.</li>
         <li>Flat 99 EGP fee for any return or exchange.</li>
         <li>Exchange: Bosta brings your new size and takes the old one in the same visit.</li>

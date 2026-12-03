@@ -1,6 +1,7 @@
-import { all } from './db.js';
+import { all, initializeTables } from './db.js';
 import { StoreError } from './http.js';
 import { ensureReturns } from './returns.js';
+import { telegramSend } from './order-notifications.js';
 
 // Send website orders to Bosta as deliveries. Each order is claimed once in
 // order_bosta before calling Bosta, so a double click never books it twice.
@@ -152,6 +153,55 @@ export async function sendOrdersToBosta(env, form, origin = '') {
     }
   }
   return { booked, failed };
+}
+
+// New orders go to Bosta on their own, with no owner step: a cash-on-delivery order right after
+// checkout, a card order once it is paid, and anything missed on the next scheduled run. Orders
+// placed before this started are left for the owner. A refused order is retried twice, then left
+// for the owner with one Telegram alert.
+const ensureAuto = initializeTables(`CREATE TABLE IF NOT EXISTS bosta_auto (
+  order_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
+CREATE TABLE IF NOT EXISTS bosta_auto_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)`);
+
+export async function autoSendOrders(env, origin = '', orderId = null) {
+  const result = { booked: [], failed: [] };
+  if (!bostaReady(env)) return result;
+  const db = env.DB;
+  await ensureBostaOrders(db);
+  await ensureAuto(db);
+  await db.prepare("INSERT OR IGNORE INTO bosta_auto_settings (key, value) VALUES ('since', unixepoch()), ('enabled', 1)").run();
+  const settings = Object.fromEntries((await all(db.prepare('SELECT key, value FROM bosta_auto_settings'))).map((r) => [r.key, r.value]));
+  if (!settings.enabled) return result;
+  const rows = await all(db.prepare(`SELECT o.id, o.number FROM orders o
+      LEFT JOIN order_bosta b ON b.order_id=o.id LEFT JOIN bosta_auto a ON a.order_id=o.id
+    WHERE o.created_at >= ? AND o.status IN ('new','confirmed') AND o.tracking='' AND b.order_id IS NULL
+      AND (o.payment_status='paid' OR (o.payment_status='unpaid'
+        AND coalesce((SELECT method FROM order_payment_choices WHERE order_id=o.id), o.payment_method)='cod'))
+      AND coalesce(a.attempts,0) < 3 AND coalesce(a.next_at,0) <= unixepoch() AND (? IS NULL OR o.id=?)
+    ORDER BY o.created_at LIMIT 10`).bind(settings.since, orderId, orderId));
+  const base = origin || env.PAYMENT_ORIGIN || '';
+  for (const row of rows) {
+    // Claim the attempt first, so checkout and the scheduled run never send the same order together.
+    const claim = await db.prepare(`INSERT INTO bosta_auto (order_id, attempts, next_at) VALUES (?, 1, unixepoch()+900)
+      ON CONFLICT (order_id) DO UPDATE SET attempts=attempts+1, next_at=unixepoch()+900*(attempts+1), updated_at=unixepoch()
+      WHERE bosta_auto.next_at <= unixepoch() RETURNING attempts`).bind(row.id).first();
+    if (!claim) continue;
+    const form = new FormData();
+    form.append('id', row.id);
+    let sent;
+    try { sent = await sendOrdersToBosta(env, form, base); }
+    catch (e) { sent = { booked: [], failed: ['#' + row.number + ': ' + e.message] }; }
+    result.booked.push(...sent.booked);
+    if (!sent.failed.length) { await db.prepare("UPDATE bosta_auto SET error='' WHERE order_id=?").bind(row.id).run(); continue; }
+    const why = sent.failed.join(' · ').slice(0, 300);
+    result.failed.push(why);
+    await db.prepare('UPDATE bosta_auto SET error=? WHERE order_id=?').bind(why, row.id).run();
+    if (claim.attempts === 1) {
+      await telegramSend(env, `UNLISTED · ⚠️ ORDER NOT SENT TO BOSTA\n${why}\n\nChoose the area and send it: https://unlisted-shop.com/admin/bosta?id=${row.id}`).catch(() => {});
+    }
+  }
+  return result;
 }
 
 // Bosta's dashboard wording for its state codes.
