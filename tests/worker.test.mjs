@@ -448,7 +448,7 @@ test('delivered orders support private returns, safe exchange stock, and verifie
   assert.match((await buyer('/api/return-request', first)).headers.get('Location'), /error=/);
   await db.prepare('UPDATE order_deliveries SET delivered_at = unixepoch() WHERE order_id = ?').bind(order).run();
   const orderPage = await (await buyer('/orders/' + order)).text();
-  assert.match(orderPage, /RETURN AND EXCHANGE YOUR ORDER/);
+  assert.match(orderPage, /RETURN OR EXCHANGE YOUR ORDER/);
   assert.match(orderPage, /\/return-exchange\?number=\d+/);
   assert.match((await buyer('/api/return-request', first)).headers.get('Location'), /return-sent=1/);
   assert.match((await buyer('/api/return-request', first)).headers.get('Location'), /return-sent=1/);

@@ -9,7 +9,7 @@ const { requests } = await customerReturns(env.DB, order);
 ---
 <section class="order-returns" id="returns">
   <h2>Returns &amp; exchanges</h2>
-  <p><a class="btn" href={"/return-exchange" + (order.number ? "?number=" + order.number : "")}>RETURN AND EXCHANGE YOUR ORDER</a></p>
+  <p><a class="btn" href={"/return-exchange" + (order.number ? "?number=" + order.number : "")}>RETURN OR EXCHANGE YOUR ORDER</a></p>
   {(Astro.url.searchParams.has('return-request') || Astro.url.searchParams.has('return-sent')) &&
     <Notice success={Astro.url.searchParams.has('return-sent') ? 'Request received. Check this page for updates.' : null} />}
   {requests.length > 0 && <ul class="return-history">
