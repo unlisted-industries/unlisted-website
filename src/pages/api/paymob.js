@@ -5,8 +5,9 @@ import { paymentOrigin, recordCapture, verifyPaymob } from '../../lib/paymob.js'
 import { recordSandboxCapture } from '../../lib/paymob-sandbox.js';
 import { recordDepositCapture } from '../../lib/preorder-deposit.js';
 import { sendOrderPurchase } from '../../lib/meta-capi.js';
+import { autoSendOrders } from '../../lib/bosta-orders.js';
 
-export async function POST({ request, url }) {
+export async function POST({ request, url, locals }) {
   if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')) {
     return new Response('Unsupported content type', { status: 415 });
   }
@@ -31,7 +32,12 @@ export async function POST({ request, url }) {
       return new Response(null, { status: 204 });
     }
     const order = await recordCapture(env, message.obj);
-    if (order) { await sendReceipt(env, order, paymentOrigin(env) ?? url.origin); await sendOrderPurchase(env, order); }
+    if (order) {
+      await sendReceipt(env, order, paymentOrigin(env) ?? url.origin); await sendOrderPurchase(env, order);
+      // Paid card orders are booked on Bosta right away; the scheduled run retries anything missed.
+      const booking = autoSendOrders(env, paymentOrigin(env) ?? url.origin, order.id).catch(() => console.error('Bosta booking will retry'));
+      if (locals?.cfContext) locals.cfContext.waitUntil(booking); else await booking;
+    }
     return new Response(null, { status: 204 });
   } catch (error) {
     return new Response('Callback could not be processed', { status: error instanceof StoreError ? error.status : 503 });

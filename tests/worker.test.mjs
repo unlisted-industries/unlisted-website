@@ -114,6 +114,8 @@ before(async () => {
     db.prepare("INSERT INTO variants (id, product_id, title, price, inventory) VALUES ('v', 'p', 'S/M', 60000, 1)"),
     db.prepare("INSERT INTO shipping_rates VALUES ('cairo','Cairo',8000,1)"),
     db.prepare("INSERT INTO discounts (code, kind, value, max_uses) VALUES ('COZY10','percent',10,1)"),
+    db.prepare('CREATE TABLE IF NOT EXISTS bosta_auto_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)'),
+    db.prepare("INSERT INTO bosta_auto_settings (key, value) VALUES ('enabled', 0)"),
   ]);
 });
 
@@ -446,8 +448,8 @@ test('delivered orders support private returns, safe exchange stock, and verifie
   assert.match((await buyer('/api/return-request', first)).headers.get('Location'), /error=/);
   await db.prepare('UPDATE order_deliveries SET delivered_at = unixepoch() WHERE order_id = ?').bind(order).run();
   const orderPage = await (await buyer('/orders/' + order)).text();
-  assert.match(orderPage, /START OR TRACK A RETURN/);
-  assert.match(orderPage, /\/returns\?order=website:/);
+  assert.match(orderPage, /RETURN AND EXCHANGE YOUR ORDER/);
+  assert.match(orderPage, /\/return-exchange\?number=\d+/);
   assert.match((await buyer('/api/return-request', first)).headers.get('Location'), /return-sent=1/);
   assert.match((await buyer('/api/return-request', first)).headers.get('Location'), /return-sent=1/);
   const second = { ...item, request_id: '2'.repeat(32) };
@@ -1441,33 +1443,82 @@ test('scheduled Bosta reconciliation retries a tracking-only return and counts i
   assert.match(await (await admin('/admin/orders')).text(),/fixture-settlement/);
 });
 
-test('return & exchange page needs matching email and order number; owner books a Bosta exchange once',async()=>{
+test('return & exchange page finds the order by phone and order number, approves it and books Bosta once',async()=>{
  const email='swap@example.invalid';
  const {id}=await rmaSeed(email,1);
  await db.batch([db.prepare("INSERT OR IGNORE INTO variants (id, product_id, title, price, inventory) VALUES ('vL','p','L',60000,5)")]);
  const number=await db.prepare('SELECT number FROM orders WHERE id=?').bind(id).first('number');
  const web=browser();
- assert.match(await (await web('/return-exchange')).text(),/Find your order/);
- assert.match(await (await web('/return-exchange',{step:'find',email:'other@example.invalid',number:String(number)})).text(),/could not find an order/);
- const found=await (await web('/return-exchange',{step:'find',email:email.toUpperCase(),number:'#'+number})).text();
+ const page=await (await web('/return-exchange?number='+number)).text();
+ assert.match(page,/Find your order/);assert.match(page,/name="phone"/);assert.doesNotMatch(page,/name="email"/);
+ assert.match(page,new RegExp('name="number"[^>]*value="'+number+'"'));
+ assert.equal((await web('/returns')).headers.get('Location'),'/return-exchange');
+ assert.match(await (await web('/return-exchange',{step:'find',phone:'01099999999',number:String(number)})).text(),/could not find an order/);
+ const found=await (await web('/return-exchange',{step:'find',phone:'+20 100 000 0000',number:'#'+number})).text();
  assert.match(found,/Exchange size/);assert.match(found,/name="to_v"/);
- const sent=await (await web('/return-exchange',{step:'submit',email,number:String(number),kind:'exchange',pick_v:'on',to_v:'vL'})).text();
- assert.match(sent,/Request received/);
- assert.match(await (await web('/return-exchange',{step:'submit',email,number:String(number),kind:'exchange',pick_v:'on',to_v:'vL'})).text(),/already has an open request/);
- const x=await db.prepare("SELECT * FROM exchanges WHERE order_id=?").bind(id).first();
- assert.equal(x.state,'requested');
- assert.equal((await browser()('/admin/exchanges-action',{id:x.id,op:'send'})).status,401);
- const before=providerBookings.length;
- const res=await admin('/admin/exchanges-action',{id:x.id,op:'send',fee:'99'});
- assert.match(res.headers.get('Location'),/booked=fixture-track-/);
+ const arabicDigits=String(number).replace(/\d/g,d=>String.fromCharCode(0x660+Number(d)));
+ assert.match(await (await web('/return-exchange',{step:'find',phone:'٠١٠٠٠٠٠٠٠٠٠',number:arabicDigits})).text(),/Exchange size/);
+ const before=providerBookings.length,alerts=telegram.length;
+ const sent=await (await web('/return-exchange',{step:'submit',phone:'01000000000',number:String(number),kind:'exchange',pick_v:'on',to_v:'vL'})).text();
+ assert.match(sent,/confirmed and booked with Bosta \(tracking fixture-track-/);
  assert.equal(providerBookings.length,before+1);
  const booking=providerBookings.at(-1);
  assert.equal(booking.type,30);assert.equal(booking.cod,99);assert.ok(booking.returnSpecs);
+ assert.ok(telegram.slice(alerts).some(m=>/Approved automatically/.test(m.text)));
+ const x=await db.prepare("SELECT * FROM exchanges WHERE order_id=?").bind(id).first();
+ assert.equal(x.state,'booked');
  assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='vL'").first('inventory'),4);
+ const again=await (await web('/return-exchange',{step:'find',phone:'01000000000',number:String(number)})).text();
+ assert.match(again,/Booked on Bosta/);assert.match(again,/fixture-track-/);
+ assert.match(await (await web('/return-exchange',{step:'submit',phone:'01000000000',number:String(number),kind:'exchange',pick_v:'on',to_v:'vL'})).text(),/already has an open request/);
+ assert.equal(providerBookings.length,before+1);
+ assert.equal((await browser()('/admin/exchanges-action',{id:x.id,op:'send'})).status,401);
  assert.match((await admin('/admin/exchanges-action',{id:x.id,op:'send'})).headers.get('Location'),/error=/);
  assert.equal(providerBookings.length,before+1);
+ assert.match(await (await admin('/admin/exchanges')).text(),/approved and sent to Bosta automatically/);
  const inv=await db.prepare("SELECT inventory FROM variants WHERE id='v'").first('inventory');
  await admin('/admin/exchanges-action',{id:x.id,op:'received',restock:'on'});
  assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='v'").first('inventory'),inv+1);
  assert.match(await (await admin('/admin/exchanges')).text(),/Old items received/);
+ // A return is a Bosta pickup with nothing to collect. Past the 14-day window the customer is told to contact the store.
+ const late=await rmaSeed('late-swap@example.invalid',1);
+ const lateNumber=await db.prepare('SELECT number FROM orders WHERE id=?').bind(late.id).first('number');
+ await db.prepare('UPDATE order_deliveries SET delivered_at=unixepoch()-15*86400 WHERE order_id=?').bind(late.id).run();
+ assert.match(await (await web('/return-exchange',{step:'submit',phone:'01000000000',number:String(lateNumber),kind:'return',pick_v:'on'})).text(),/within 14 days of delivery/);
+ assert.equal(providerBookings.length,before+1);
+ await db.prepare('UPDATE order_deliveries SET delivered_at=unixepoch()-2*86400 WHERE order_id=?').bind(late.id).run();
+ assert.match(await (await web('/return-exchange',{step:'submit',phone:'01000000000',number:String(lateNumber),kind:'return',pick_v:'on'})).text(),/return is confirmed and booked with Bosta/);
+ assert.equal(providerBookings.at(-1).type,25);assert.equal(providerBookings.at(-1).cod,0);
+});
+
+test('new cash-on-delivery orders are booked on Bosta automatically, once',async()=>{
+ await db.prepare('DELETE FROM rate_limits').run();
+ await db.prepare("UPDATE variants SET inventory=50 WHERE id='v'").run();
+ await db.batch([db.prepare("UPDATE bosta_auto_settings SET value=1 WHERE key='enabled'"),
+   db.prepare("INSERT INTO bosta_auto_settings (key, value) VALUES ('since', unixepoch()) ON CONFLICT (key) DO UPDATE SET value=excluded.value")]);
+ try {
+  const before=providerBookings.length;
+  const web=browser();
+  const input=await customerCheckout(web,'auto-bosta@example.invalid','cod','');
+  const id=(await web('/api/checkout',input)).headers.get('Location').split('/').at(-1);
+  let row;
+  for(let i=0;i<40&&row?.state!=='booked';i++){row=await db.prepare('SELECT state,tracking FROM order_bosta WHERE order_id=?').bind(id).first();if(row?.state!=='booked')await new Promise(r=>setTimeout(r,50));}
+  assert.equal(row?.state,'booked');
+  const order=await db.prepare('SELECT status,tracking,number FROM orders WHERE id=?').bind(id).first();
+  assert.equal(order.status,'shipped');assert.equal(order.tracking,row.tracking);
+  const booking=providerBookings.at(-1);
+  assert.equal(booking.type,10);assert.equal(booking.businessReference,'UNLISTED-'+order.number);assert.equal(booking.cod,680);
+  await (await runtime.getWorker()).scheduled({cron:'*/5 * * * *'});
+  assert.equal(providerBookings.length,before+1);
+  // Orders placed before automatic booking started are left for the owner.
+  const old=browser(),oldInput=await customerCheckout(old,'auto-old@example.invalid','cod','');
+  await db.prepare("UPDATE bosta_auto_settings SET value=0 WHERE key='enabled'").run();
+  const oldId=(await old('/api/checkout',oldInput)).headers.get('Location').split('/').at(-1);
+  await db.batch([db.prepare('UPDATE orders SET created_at=unixepoch()-86400 WHERE id=?').bind(oldId),db.prepare("UPDATE bosta_auto_settings SET value=1 WHERE key='enabled'")]);
+  await (await runtime.getWorker()).scheduled({cron:'*/5 * * * *'});
+  assert.equal(providerBookings.length,before+1);
+  assert.equal(await db.prepare('SELECT count(*) AS n FROM order_bosta WHERE order_id=?').bind(oldId).first('n'),0);
+ } finally {
+  await db.prepare("UPDATE bosta_auto_settings SET value=0 WHERE key='enabled'").run();
+ }
 });

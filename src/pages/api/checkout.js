@@ -1,5 +1,6 @@
 import { ensureFinance } from '../../lib/finance-schema.js';
 import { deliverOrderNotifications } from '../../lib/order-notifications.js';
+import { autoSendOrders } from '../../lib/bosta-orders.js';
 import { env } from 'cloudflare:workers';
 import { getSettings } from '../../lib/catalog.js';
 import { cartId } from '../../lib/cart.js';
@@ -40,6 +41,11 @@ export async function POST(context) {
     await deliverOrderNotifications(env, order.id).catch(() => console.error('Order notification remains queued'));
     if (order.payment_method === 'cod') {
       if (created) { await sendReceipt(env, order, context.url.origin); await sendOrderPurchase(env, order); }
+      // Book the delivery on Bosta straight away, after the customer's page has been answered.
+      if (created) {
+        const booking = autoSendOrders(env, context.url.origin, order.id).catch(() => console.error('Bosta booking will retry'));
+        if (context.locals?.cfContext) context.locals.cfContext.waitUntil(booking); else await booking;
+      }
       return seeOther(orderPath);
     }
     if (order.payment_status !== 'pending') return seeOther(orderPath);

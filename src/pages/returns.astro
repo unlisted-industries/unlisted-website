@@ -10,6 +10,7 @@ import { ensureRma,rmaOrder,buildRmaQuote,replacementChoices,caseDetail,policy }
 import { reasons,rmaStates } from '../lib/rma-math.js';
 import { money,displayDate } from '../lib/content.js';
 import { formData,StoreError } from '../lib/http.js';
+if(Astro.request.method==='GET'&&![...Astro.url.searchParams.keys()].some(k=>['request','order','sent','q','offset'].includes(k)))return Astro.redirect('/return-exchange',302);
 await ensureRma(env.DB);
 const ar=Astro.url.searchParams.get('lang')==='ar',lang=ar?'ar':'en',t=(en,arabic)=>ar?arabic:en;
 const user=await currentUser(env,Astro),p=await policy(env.DB);

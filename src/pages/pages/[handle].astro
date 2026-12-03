@@ -13,8 +13,8 @@ const contact = page?.handle === 'contact';
   <section class="page">
     {contact && <div class="eyebrow">CUSTOMER SERVICE</div>}
     <h1 class="page-title">{page?.title ?? 'PAGE NOT FOUND'}</h1>
-    {['shipping','returns'].includes(page?.handle) ? <><p><a class="btn" href="/returns">START OR TRACK A RETURN / EXCHANGE</a></p><ReturnRights /></> : page ? <div class="description rte" set:html={safeHtml(page.body)} /> : <p><a href="/">Back to UNLISTED</a></p>}
-    {['shipping', 'returns'].includes(page?.handle) && <p><a href="/returns">Open Returns & exchanges</a> for order verification, fees, replacements and tracking.</p>}
+    {['shipping','returns'].includes(page?.handle) ? <><p><a class="btn" href="/return-exchange">RETURN AND EXCHANGE YOUR ORDER</a></p><ReturnRights /></> : page ? <div class="description rte" set:html={safeHtml(page.body)} /> : <p><a href="/">Back to UNLISTED</a></p>}
+    {['shipping', 'returns'].includes(page?.handle) && <p><a href="/return-exchange">Return and exchange your order</a> with your phone number and order number.</p>}
     {contact && <>
       <Notice success={Astro.url.searchParams.has('sent') ? 'Your message has been received.' : null} />
       <form method="post" action="/api/contact" id="contact_form" class="contact-form">

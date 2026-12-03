@@ -18,7 +18,8 @@ const done = Astro.url.searchParams.get('booked');
 ---
 <Admin title="Bosta exchanges" user={user}>
   <div class="admin-heading"><div><p class="overline">STORE OPERATIONS</p><h1>Exchanges &amp; returns</h1>
-    <p>Exchange = Bosta brings the new size and takes the old one in one trip. Return = Bosta picks the item up.</p></div>
+    <p>Exchange = Bosta brings the new size and takes the old one in one trip. Return = Bosta picks the item up.</p>
+    <p>Customer requests are approved and sent to Bosta automatically. Anything Bosta refuses waits here with the reason.</p></div>
     <a class="button" href="/return-exchange" target="_blank" rel="noopener">Customer page ↗</a></div>
   {done && <p class="panel">Booked on Bosta. Tracking <strong>{done}</strong>.</p>}
   {!bostaReady(env) && <p class="panel">Bosta is not connected, so nothing can be sent automatically.</p>}

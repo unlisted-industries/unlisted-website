@@ -2,6 +2,7 @@ import { all, initializeTables, makeToken } from './db.js';
 import { StoreError } from './http.js';
 import { bostaDelivery, bostaLookup, bostaReady } from './bosta-orders.js';
 import { limitRequest } from './auth.js';
+import { ensureReturns } from './returns.js';
 
 // Simple Bosta exchanges and returns.
 // Exchange = Bosta type 30: one trip delivers the new size and picks up the old one.
@@ -60,16 +61,29 @@ export async function orderWithSizes(db, where) {
   return order;
 }
 
-// Customer check: the email used for the order AND its order number must both match.
-export async function verifiedOrder(env, request, email, number) {
+// Digits only, with Arabic-Indic and Persian digits read as 0-9.
+const digits = (v) => String(v ?? '').replace(/[٠-٩]/g, (d) => d.charCodeAt(0) - 0x660)
+  .replace(/[۰-۹]/g, (d) => d.charCodeAt(0) - 0x6f0).replace(/\D/g, '');
+// The last 10 digits of an Egyptian mobile, so 010…, +2010… and 002010… all match.
+export const phoneKey = (v) => digits(v).slice(-10);
+
+// Customer check: the phone used for the order AND its order number must both match.
+export async function verifiedOrder(env, request, phone, number) {
   await ensureExchanges(env.DB);
-  const n = String(number || '').replace(/[^\d]/g, '');
-  const mail = String(email || '').trim().toLowerCase();
-  if (!/^\d{1,9}$/.test(n) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) throw new StoreError('Enter your email and order number.');
-  await limitRequest(env.DB, request, 'exchange-lookup', { subject: mail, limit: 12 });
-  const order = await orderWithSizes(env.DB, { sql: 'o.number=? AND lower(o.email)=?', values: [Number(n), mail] });
-  if (!order) throw new StoreError('We could not find an order with this email and order number.');
-  return order;
+  const n = digits(number), key = phoneKey(phone);
+  if (!/^\d{1,9}$/.test(n) || key.length < 10) throw new StoreError('Enter your phone number and order number.');
+  await limitRequest(env.DB, request, 'exchange-lookup', { subject: 'order:' + Number(n), limit: 12 });
+  const found = await env.DB.prepare('SELECT id, phone FROM orders WHERE number=?').bind(Number(n)).first();
+  if (!found || phoneKey(found.phone) !== key) throw new StoreError('We could not find an order with this phone number and order number.');
+  return orderWithSizes(env.DB, { sql: 'o.id=?', values: [found.id] });
+}
+
+export const WINDOW_DAYS = 14;
+// When the order was delivered: Bosta's delivery time, else the date it was marked delivered.
+async function deliveredAt(db, order) {
+  try { const t = Date.parse(JSON.parse(order.bosta_raw || '{}')?.state?.deliveryTime); if (t) return Math.floor(t / 1000); } catch {}
+  await ensureReturns(db);
+  return db.prepare('SELECT delivered_at FROM order_deliveries WHERE order_id=?').bind(order.id).first('delivered_at');
 }
 
 // Reads the chosen items and sizes from a form. Field names: pick_<variantId>, to_<variantId>.
@@ -95,14 +109,29 @@ export async function createExchange(env, order, { kind, lines, fee = DEFAULT_FE
   if (source === 'customer') {
     if (order.status !== 'delivered') throw new StoreError('You can request a return or exchange after your order is delivered.');
     if (order.exchanges.some((x) => open.includes(x.state))) throw new StoreError('This order already has an open request. We will contact you soon.');
+    const delivered = await deliveredAt(env.DB, order);
+    if (delivered && Date.now() / 1000 - delivered > WINDOW_DAYS * 86400) {
+      throw new StoreError('Returns and exchanges are available within ' + WINDOW_DAYS + ' days of delivery. Contact us and we will help.');
+    }
   }
   const id = makeToken(16);
   await env.DB.prepare(`INSERT INTO exchanges (id, order_id, order_number, kind, source, lines, fee, note, state) VALUES (?,?,?,?,?,?,?,?,?)`)
     .bind(id, order.id, order.number, kind, source, JSON.stringify(lines), fee, String(note).slice(0, 800), queue ? 'queued' : 'requested').run();
   await alert(env, `${kind === 'exchange' ? '🔁 EXCHANGE' : '↩️ RETURN'} request · order #${order.number}\n${order.name} · ${order.phone}\n` +
     lines.map((l) => `${l.quantity} × ${l.title} ${l.size}${l.to_size ? ' → ' + l.to_size : ''}`).join('\n') +
-    (note ? '\nNote: ' + note : '') + (queue ? '\nSending to Bosta now.' : '\nApprove: https://unlisted-shop.com/admin/exchanges?id=' + id));
+    (note ? '\nNote: ' + note : '') + (queue ? '\nApproved automatically. Sending to Bosta now.' : '\nApprove: https://unlisted-shop.com/admin/exchanges?id=' + id));
   return id;
+}
+
+// Customer requests are approved on their own and booked on Bosta at once. If Bosta refuses,
+// the request waits in the dashboard and the owner gets one alert; the customer still gets a clear answer.
+export async function sendCustomerRequest(env, id) {
+  try { return await bookExchange(env, id); }
+  catch (e) {
+    const x = await env.DB.prepare('SELECT order_number, kind, state, detail FROM exchanges WHERE id=?').bind(id).first();
+    if (x && x.state !== 'queued') await alert(env, `⚠️ Bosta did not book the ${x.kind} for order #${x.order_number}: ${x.detail || e.message}\nOpen it: https://unlisted-shop.com/admin/exchanges?id=${id}`);
+    return '';
+  }
 }
 
 async function alert(env, text) {

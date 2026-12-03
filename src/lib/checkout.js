@@ -171,7 +171,7 @@ export async function sendReceipt(env, order, origin) {
       (order.payment_method === 'cod' ? ' · Cash on delivery.' : ' · Paid.') +
       '\n\nYour order number is ' + orderNo(order) + '.' +
       '\n\nView your order (no account needed, just this email):\n' + new URL('/account', origin) +
-      '\n\nReturns & exchanges:\n' + new URL('/returns', origin),
+      '\n\nReturn and exchange your order:\n' + new URL('/return-exchange', origin),
     key: 'unlisted-order-' + order.id,
   });
 }
