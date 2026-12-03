@@ -255,14 +255,19 @@ export async function manageExchange(env, form) {
 async function pushFee(env, x) {
   if (!bostaReady(env) || !x.provider_id || x.bosta_cod === x.fee) return;
   let ok = false, why = '';
+  // Bosta's update route: try the tracking-number route first, then the delivery ID route.
+  const paths = ['deliveries/business/' + encodeURIComponent(x.tracking), 'deliveries/' + encodeURIComponent(x.provider_id)];
   try {
-    const r = await fetch('https://app.bosta.co/api/v2/deliveries/' + encodeURIComponent(x.provider_id), {
-      method: 'PUT', headers: { Authorization: env.BOSTA_API_KEY, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cod: x.fee / 100 }), signal: AbortSignal.timeout(15000),
-    });
-    const data = await r.json().catch(() => ({}));
-    ok = r.ok && data.success !== false;
-    why = ok ? '' : String(data?.message || 'HTTP ' + r.status).slice(0, 200);
+    for (const path of paths) {
+      const r = await fetch('https://app.bosta.co/api/v2/' + path, {
+        method: 'PUT', headers: { Authorization: env.BOSTA_API_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cod: x.fee / 100 }), signal: AbortSignal.timeout(15000),
+      });
+      const data = await r.json().catch(() => ({}));
+      ok = r.ok && data.success !== false;
+      why = ok ? '' : String(data?.message || 'HTTP ' + r.status).slice(0, 200);
+      if (ok || (r.status !== 404 && r.status !== 405)) break;
+    }
   } catch { why = 'No answer from Bosta'; }
   await env.DB.prepare('UPDATE exchanges SET bosta_cod=?, detail=?, updated_at=unixepoch() WHERE id=?')
     .bind(ok ? x.fee : x.bosta_cod, ok ? '' : 'Fee not changed on Bosta: ' + why, x.id).run();
