@@ -1458,11 +1458,11 @@ test('return & exchange page needs matching email and order number; owner books 
  assert.equal(x.state,'requested');
  assert.equal((await browser()('/admin/exchanges-action',{id:x.id,op:'send'})).status,401);
  const before=providerBookings.length;
- const res=await admin('/admin/exchanges-action',{id:x.id,op:'send',fee:'100'});
+ const res=await admin('/admin/exchanges-action',{id:x.id,op:'send',fee:'99'});
  assert.match(res.headers.get('Location'),/booked=fixture-track-/);
  assert.equal(providerBookings.length,before+1);
  const booking=providerBookings.at(-1);
- assert.equal(booking.type,30);assert.equal(booking.cod,100);assert.ok(booking.returnSpecs);
+ assert.equal(booking.type,30);assert.equal(booking.cod,99);assert.ok(booking.returnSpecs);
  assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='vL'").first('inventory'),4);
  assert.match((await admin('/admin/exchanges-action',{id:x.id,op:'send'})).headers.get('Location'),/error=/);
  assert.equal(providerBookings.length,before+1);
