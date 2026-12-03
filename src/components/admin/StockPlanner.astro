@@ -1,0 +1,51 @@
+---
+import {money} from '../../lib/content.js';
+const {project}=Astro.props;
+const product=project.products[0]||{};
+const batch=project.paid+project.unpaid+project.estimated+project.unconfirmed;
+const produced=product.planned??0,gifts=Math.min(10,produced),sold=produced-gifts;
+const d={price:(product.price??0)/100,batch:batch/100,produced,gifts,sold,ads:sold,cpa:Math.round(8000/Math.max(1,sold)),shipping:20,fees:0,target:10000,budget:8000};
+const label={paid:'Paid',unpaid:'Unpaid',estimate:'Estimate · not paid',unconfirmed:'Unconfirmed'};
+---
+<section class="fin-panel stock-plan" id="stock-plan">
+<p class="fin-eyebrow">{project.name} · {product.name} · Financial planning</p>
+<h2>{project.name} planner</h2>
+<div class="fin-cards compact">
+ <article class="fin-stat"><span>Paid so far</span><strong>{money(project.paid)}</strong></article>
+ <article class="fin-stat"><span>Still owed</span><strong>{money(project.unpaid)}</strong></article>
+ <article class="fin-stat"><span>Estimates · not paid</span><strong>{money(project.estimated)}</strong></article>
+ <article class="fin-stat"><span>Production + packaging</span><strong>{money(batch)}</strong></article>
+</div>
+<p><strong>Status:</strong> {project.state} · {product.planned??'?'} planned · {product.received??0} received so far. Pieces at the factory are <strong>not</strong> in website stock.</p>
+<details><summary>Expense breakdown</summary><div class="fin-table"><table><thead><tr><th>Cost</th><th>EGP</th><th>Status</th></tr></thead><tbody>{project.costs.map(c=><tr><td>{c.description}</td><td>{money(c.amount)}</td><td>{label[c.state]||c.state}</td></tr>)}<tr><td><strong>Total</strong></td><td><strong>{money(batch)}</strong></td><td></td></tr></tbody></table></div></details>
+<form data-stock-plan class="fin-form" data-defaults={JSON.stringify(d)}>
+ <label class="fin-full">CPA · cost per ad purchase: <strong data-cpa-value></strong> EGP<input name="cpa" type="range" min="0" max="500" step="1" aria-label="CPA slider"/></label>
+ <label>Selling price<input name="price" type="number" min="0" step="1" required/></label>
+ <label>Pieces produced<input name="produced" type="number" min="0" step="1" required/></label>
+ <label>PR gifts (plan)<input name="gifts" type="number" min="0" step="1" required/></label>
+ <label>Units sold<input name="sold" type="number" min="0" step="1" required/></label>
+ <label>From paid ads<input name="ads" type="number" min="0" step="1" required/></label>
+ <label>Shipping per order<input name="shipping" type="number" min="0" step="1" required/></label>
+ <label>Fees per order<input name="fees" type="number" min="0" step="1" required/></label>
+ <label>Ad budget<input name="budget" type="number" min="0" step="1" required/></label>
+ <label>Target profit<input name="target" type="number" min="0" step="1" required/></label>
+ <label>Production + packaging<input name="batch" type="number" min="0" step="1" required/></label>
+ <button type="button" class="fin-button secondary" data-reset>Reset</button>
+</form>
+<div data-stock-results role="status" aria-live="polite"></div>
+<h3>Profit by CPA</h3>
+<div class="fin-table"><table><thead><tr><th>CPA</th><th>Ad spend</th><th>Profit</th><th>Result</th></tr></thead><tbody data-stock-scenarios></tbody></table></div>
+<p class="fin-muted">Planning only. Gifts and ads here are not recorded, don't change stock and don't post to the ledger. Excludes payment fees (unless entered), PR shipping, returns and other costs.</p>
+</section>
+<style>
+.stock-plan [data-stock-results] dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:.5rem;margin:1rem 0}
+.stock-plan [data-stock-results] dl div{border:1px solid currentColor;border-radius:8px;padding:.5rem;opacity:.95}
+.stock-plan dd{margin:0;font-weight:700;font-size:1.1rem}
+.stock-plan .plan-banner{padding:.75rem;border-radius:8px;font-weight:700}
+.stock-plan .is-target,.stock-plan .is-profit{background:#e6f6ea;color:#14532d}
+.stock-plan .is-even{background:#fff7d6;color:#713f12}
+.stock-plan .is-loss{background:#fde8e8;color:#7f1d1d}
+.stock-plan input[type=range]{width:100%}
+.stock-plan tr.current{font-weight:700;outline:2px solid currentColor}
+</style>
+<script is:inline type="module" src="/admin/stock-plan.js"></script>
