@@ -85,5 +85,7 @@ body.store-menu-open { overflow: hidden; }
 .store-checkout .paymob-secure strong { color:var(--navy); letter-spacing:.02em; }
 
 /* Hamburger: three equal bars. */
-.menu-btn { width: 24px; height: 24px; padding: 0; display: inline-flex; flex-direction: column; justify-content: center; gap: 5px; }
-.menu-btn i, .menu-btn i:last-child { display: block; width: 22px; height: 2px; margin: 0; border-radius: 1px; background: var(--navy); }
+.menu-btn { width: 40px; height: 40px; margin-left: -8px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--navy); background: none; border: 0; cursor: pointer; }
+.menu-btn svg { display: block; width: 24px; height: 24px; }
+.header-actions .returns-btn { display:inline-flex; align-items:center; max-width:76px; font-size:10.5px; font-weight:600; letter-spacing:.06em; line-height:1.2; text-transform:uppercase; text-align:right; color:var(--navy); text-decoration:none; }
+.header-actions .returns-btn:hover { text-decoration:underline; }
