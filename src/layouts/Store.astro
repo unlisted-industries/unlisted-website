@@ -13,6 +13,8 @@ const baseNavigation = store.navigation.filter((link) => link.group !== 'collect
 const navigation = baseNavigation.flatMap((link) => link.url === '/pages/shipping'
   ? [{ ...link, label: 'Return & Exchange Policy', url: '/return-exchange' }]
   : link.url === '/return-exchange' ? [] : [link]);
+// The menu links straight to the return / exchange request page; the policy stays in the footer.
+const menuNavigation = navigation.map((link) => link.url === '/return-exchange' ? { ...link, label: 'Return & Exchange', url: '/returns' } : link);
 const supportOrder = ['/pages/contact', '/pages/about-us'];
 const support = supportOrder.flatMap((url) => navigation.filter((link) => link.url === url));
 ---
@@ -31,7 +33,7 @@ const support = supportOrder.flatMap((url) => navigation.filter((link) => link.u
     <link rel="stylesheet" href="/theme/drop2.css?v=2" />
     <link rel="stylesheet" href="/theme/unlisted-enhancements.css" />
     <link rel="stylesheet" href="/theme/product-upsell.css" />
-    <link rel="stylesheet" href="/theme/store.css?v=6" />
+    <link rel="stylesheet" href="/theme/store.css?v=7" />
     <link rel="stylesheet" href="/theme/offers.css?v=4" />
     <script is:inline src="/theme/store.js?v=7" defer></script>
     {Boolean(store.analytics_enabled) && <script is:inline src="/theme/visitors.js" defer></script>}
@@ -58,10 +60,11 @@ const support = supportOrder.flatMap((url) => navigation.filter((link) => link.u
         <OfferBanner now={offerNow} {lang} />
         <header class="header">
           <div class="head-side">
-            <button class="menu-btn" type="button" data-open-menu aria-label="Open menu" aria-controls="MenuOverlay" aria-expanded="false"><i></i><i></i><i></i></button>
+            <button class="menu-btn" type="button" data-open-menu aria-label="Open menu" aria-controls="MenuOverlay" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3.5 6.5h17M3.5 12h17M3.5 17.5h17"/></svg></button>
             <a class="logo-link" href="/" aria-label="UNLISTED home" style="width:118px"><span class="site-logo" aria-hidden="true"></span></a>
           </div>
           <div class="header-actions">
+          <a class="returns-btn" href="/returns">Return / Exchange</a>
           <a class="account-btn" href="/account" aria-label="My account">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 22v-3a8 8 0 0 1 16 0v3"/></svg>
           </a>
@@ -80,7 +83,7 @@ const support = supportOrder.flatMap((url) => navigation.filter((link) => link.u
             <nav class="menu-nav" aria-label="Main menu">
               {collections.length > 0 && <details><summary>Collections</summary>{collections.map((link) => <a href={link.url}>{link.label}</a>)}</details>}
               <a href="/offers">Offers</a>
-              {navigation.filter(link=>link.url!=='/offers').map((link) => <a href={link.url}>{link.label}</a>)}
+              {menuNavigation.filter(link=>link.url!=='/offers').map((link) => <a href={link.url}>{link.label}</a>)}
             </nav>
           </div>
         </div>
