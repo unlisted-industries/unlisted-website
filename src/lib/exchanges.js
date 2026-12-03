@@ -132,7 +132,7 @@ export function exchangePayload(env, x, order, addr) {
     notes: `UNLISTED order #${order.number} ${x.kind}: ` + (x.kind === 'exchange' ? `deliver ${describe(true)}; collect ${describe(false)}` : `collect ${describe(false)}`),
   };
   if (x.kind === 'exchange') return {
-    ...base, type: 30, cod: x.fee / 100, allowToOpenPackage: true,
+    ...base, type: 30, cod: x.fee / 100, allowToOpenPackage: false,
     specs: { packageType: 'Parcel', size: 'MEDIUM', packageDetails: { itemsCount: count, description: 'New: ' + describe(true) } },
     returnSpecs: { packageType: 'Parcel', size: 'MEDIUM', packageDetails: { itemsCount: count, description: 'Return: ' + describe(false) } },
     dropOffAddress: addr,
