@@ -1,0 +1,79 @@
+---
+import { env } from 'cloudflare:workers';
+import Admin from '../../layouts/Admin.astro';
+import { currentUser } from '../../lib/auth.js';
+import { all } from '../../lib/db.js';
+import { money, displayDate } from '../../lib/content.js';
+import { ensureExchanges, orderWithSizes, parseLines, stateLabels } from '../../lib/exchanges.js';
+import { bostaReady } from '../../lib/bosta-orders.js';
+
+const user = await currentUser(env, Astro, 'admin');
+if (!user) return Astro.redirect('/admin/login', 303);
+await ensureExchanges(env.DB);
+const n = (Astro.url.searchParams.get('order') || '').replace(/\D/g, '');
+const order = n ? await orderWithSizes(env.DB, { sql: 'o.number=?', values: [Number(n)] }) : null;
+const rows = await all(env.DB.prepare(`SELECT x.*, o.name, o.phone, o.city FROM exchanges x JOIN orders o ON o.id=x.order_id ORDER BY (x.state IN ('received','cancelled')), x.created_at DESC LIMIT 100`));
+const focus = Astro.url.searchParams.get('id');
+const done = Astro.url.searchParams.get('booked');
+---
+<Admin title="Bosta exchanges" user={user}>
+  <div class="admin-heading"><div><p class="overline">STORE OPERATIONS</p><h1>Exchanges &amp; returns</h1>
+    <p>Exchange = Bosta brings the new size and takes the old one in one trip. Return = Bosta picks the item up.</p></div>
+    <a class="button" href="/return-exchange" target="_blank" rel="noopener">Customer page ↗</a></div>
+  {done && <p class="panel">Booked on Bosta. Tracking <strong>{done}</strong>.</p>}
+  {!bostaReady(env) && <p class="panel">Bosta is not connected, so nothing can be sent automatically.</p>}
+
+  <section class="panel">
+    <h2>New exchange or return (manual)</h2>
+    <form method="get" class="admin-form" action="/admin/exchanges">
+      <label>Order number<input name="order" inputmode="numeric" required value={n} /></label>
+      <button class="button">Find order</button>
+    </form>
+    {n && !order && <p>No website order #{n}.</p>}
+    {order && <form method="post" action="/admin/exchanges-action" class="admin-form">
+      <input type="hidden" name="op" value="create" />
+      <input type="hidden" name="order" value={order.number} />
+      <p><strong>#{order.number}</strong> · {order.name} · {order.phone} · {order.city} · {order.status}</p>
+      <label>Type<select name="kind"><option value="exchange">Exchange (Bosta swap)</option><option value="return">Return (Bosta pickup)</option></select></label>
+      {order.items.map((item) => <fieldset>
+        <label class="check"><input type="checkbox" name={'pick_' + item.variant_id} checked /> {item.quantity} × {item.product_title} · {item.variant_title}</label>
+        <label>New size<select name={'to_' + item.variant_id}><option value="">—</option>
+          {item.sizes.filter((s) => s.id !== item.variant_id).map((s) => <option value={s.id} selected={item.sizes.length === 2}>{s.title}{s.inventory !== null ? ' · ' + s.inventory + ' in stock' : ''}</option>)}
+        </select></label>
+      </fieldset>)}
+      <label>Fee the customer pays the courier (EGP)<input name="fee" inputmode="decimal" value="100" /></label>
+      <label>Note<input name="note" maxlength="800" /></label>
+      <button class="button primary">Create &amp; send to Bosta</button>
+    </form>}
+  </section>
+
+  <section class="panel">
+    <h2>Requests</h2>
+    {!rows.length ? <p>No requests yet.</p> : <div class="table-wrap"><table>
+      <thead><tr><th>Order</th><th>Type</th><th>Items</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>{rows.map((x) => <tr id={x.id} class={focus === x.id ? 'selected' : undefined}>
+        <td><a href={'/admin/orders?order=' + x.order_id}>#{x.order_number}</a><small>{x.name} · {x.phone}</small><small>{displayDate(x.created_at)} · {x.source === 'owner' ? 'by you' : 'by customer'}</small></td>
+        <td>{x.kind === 'exchange' ? 'Exchange' : 'Return'}<small>Fee {money(x.fee, true)}</small></td>
+        <td>{parseLines(x).map((l) => <div>{l.quantity} × {l.title} {l.size}{l.to_size && <> → <strong>{l.to_size}</strong></>}</div>)}{x.note && <small>{x.note}</small>}</td>
+        <td><span class="pill">{stateLabels[x.state]}</span>{x.tracking && <small>Tracking <strong>{x.tracking}</strong>{x.status && ' · ' + x.status}</small>}{x.detail && <small>{x.detail}</small>}</td>
+        <td>
+          {['requested', 'failed', 'review'].includes(x.state) && <form method="post" action="/admin/exchanges-action" class="admin-form">
+            <input type="hidden" name="id" value={x.id} /><input type="hidden" name="op" value="send" />
+            {x.state === 'review' && <label class="check"><input type="checkbox" name="checked" required /> I checked Bosta: it was not booked</label>}
+            <label>Fee (EGP)<input name="fee" inputmode="decimal" value={x.fee / 100} /></label>
+            <button class="button primary">{x.state === 'requested' ? 'Approve & send to Bosta' : 'Try again'}</button></form>}
+          {['failed', 'review'].includes(x.state) && <form method="post" action="/admin/exchanges-action" class="admin-form">
+            <input type="hidden" name="id" value={x.id} /><input type="hidden" name="op" value="tracking" />
+            <label>Booked it in Bosta yourself? Tracking<input name="tracking" required /></label><button class="button">Save tracking</button></form>}
+          {x.state === 'booked' && <form method="post" action="/admin/exchanges-action" class="admin-form">
+            <input type="hidden" name="id" value={x.id} /><input type="hidden" name="op" value="received" />
+            <label class="check"><input type="checkbox" name="restock" checked /> Put old items back in stock</label>
+            <button class="button">Old items arrived</button></form>}
+          {!['received', 'cancelled'].includes(x.state) && <form method="post" action="/admin/exchanges-action" class="admin-form">
+            <input type="hidden" name="id" value={x.id} /><input type="hidden" name="op" value="cancel" />
+            {x.state === 'booked' && <label class="check"><input type="checkbox" name="checked" required /> Cancelled in Bosta too</label>}
+            <button class="button">Cancel</button></form>}
+        </td>
+      </tr>)}</tbody></table></div>}
+  </section>
+</Admin>

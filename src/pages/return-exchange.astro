@@ -1,0 +1,105 @@
+---
+import { env } from 'cloudflare:workers';
+import Store from '../layouts/Store.astro';
+import { verifiedOrder, chosenLines, createExchange } from '../lib/exchanges.js';
+import { formData, StoreError } from '../lib/http.js';
+import { money } from '../lib/content.js';
+
+let order = null, error = '', done = '', email = '', number = '', kind = 'exchange';
+if (Astro.request.method === 'POST') {
+  try {
+    const form = await formData(Astro.request);
+    email = String(form.get('email') || '').trim(); number = String(form.get('number') || '').trim();
+    kind = form.get('kind') === 'return' ? 'return' : 'exchange';
+    order = await verifiedOrder(env, Astro.request, email, number);
+    if (form.get('step') === 'submit') {
+      const lines = chosenLines(order, form, kind);
+      await createExchange(env, order, { kind, lines, note: String(form.get('note') || '').trim() });
+      done = kind === 'exchange'
+        ? 'Request received. We will confirm it and send Bosta to swap your items.'
+        : 'Request received. We will confirm it and send Bosta to pick up your items.';
+      order = null;
+    }
+  } catch (e) {
+    error = e instanceof StoreError ? e.message : 'Something went wrong. Please try again.';
+  }
+}
+const open = order?.exchanges?.find((x) => !['received', 'cancelled'].includes(x.state));
+---
+<Store title="Return & Exchange" noIndex>
+  <section class="rx-page">
+    <span class="rx-eyebrow">UNLISTED · AFTER YOUR ORDER</span>
+    <h1>RETURN &amp; EXCHANGE</h1>
+    {done && <p class="rx-ok" role="status">{done}</p>}
+    {error && <p class="rx-alert" role="alert">{error}</p>}
+
+    {!order ? (
+      <form method="post" class="rx-card form">
+        <input type="hidden" name="step" value="find" />
+        <h2>Find your order</h2>
+        <p>Enter the email you used when you ordered and your order number.</p>
+        <label>Email<input name="email" type="email" autocomplete="email" required maxlength="254" value={email} /></label>
+        <label>Order number<input name="number" inputmode="numeric" required maxlength="12" placeholder="e.g. 4" value={number} /></label>
+        <button class="btn">FIND MY ORDER</button>
+      </form>
+    ) : open ? (
+      <div class="rx-card"><h2>Order #{order.number}</h2><p>This order already has an open request. We will contact you soon.</p></div>
+    ) : order.status !== 'delivered' ? (
+      <div class="rx-card"><h2>Order #{order.number}</h2><p>You can request a return or exchange once your order is delivered.</p></div>
+    ) : (
+      <form method="post" class="rx-card form">
+        <input type="hidden" name="step" value="submit" />
+        <input type="hidden" name="email" value={email} />
+        <input type="hidden" name="number" value={number} />
+        <h2>Order #{order.number}</h2>
+        <fieldset class="rx-kind">
+          <label><input type="radio" name="kind" value="exchange" checked={kind === 'exchange'} /> Exchange size</label>
+          <label><input type="radio" name="kind" value="return" checked={kind === 'return'} /> Return for refund</label>
+        </fieldset>
+        {order.items.map((item) => (
+          <div class="rx-line">
+            <label class="rx-check"><input type="checkbox" name={'pick_' + item.variant_id} /> {item.quantity} × {item.product_title} · {item.variant_title}</label>
+            {item.sizes.length > 1 && <label class="rx-size">New size (for exchange)
+              <select name={'to_' + item.variant_id}>
+                <option value="">Choose size</option>
+                {item.sizes.filter((s) => s.id !== item.variant_id).map((s) => <option value={s.id} disabled={s.inventory !== null && s.inventory < item.quantity}>{s.title}{s.inventory !== null && s.inventory < item.quantity ? ' (sold out)' : ''}</option>)}
+              </select></label>}
+          </div>
+        ))}
+        <label>Anything we should know? (optional)<textarea name="note" rows="3" maxlength="800"></textarea></label>
+        <p class="rx-small">A flat fee of {money(10000, true)} applies. For exchanges you pay it to the courier when he brings your new size. For returns it is taken from your refund.</p>
+        <button class="btn">SEND REQUEST</button>
+      </form>
+    )}
+
+    <div class="rx-card rx-policy">
+      <h2>Our policy</h2>
+      <ul>
+        <li>Request within 14 days of delivery.</li>
+        <li>Items must be unworn, unwashed and like new, with tags.</li>
+        <li>Flat 100 EGP fee for any return or exchange.</li>
+        <li>Exchange: Bosta brings your new size and takes the old one in the same visit.</li>
+        <li>Return: Bosta picks up the item. After we check it, we send your refund within 2–3 days.</li>
+      </ul>
+      <p>Questions? <a href="/pages/contact">Contact us</a>. Delivery info: <a href="/pages/shipping">Shipping policy</a>.</p>
+    </div>
+  </section>
+</Store>
+<style>
+  .rx-page{max-width:720px;margin:0 auto;padding:48px 20px 72px;color:var(--navy)}
+  .rx-eyebrow{font-size:11px;letter-spacing:2px;font-weight:700}
+  .rx-page h1{font-size:clamp(26px,5vw,42px);margin:16px 0 20px}
+  .rx-card{border:1px solid #dce0e6;border-radius:4px;padding:24px;margin:18px 0}
+  .rx-card h2{font-size:20px;margin:0 0 12px}
+  .rx-page :is(input:not([type=radio]):not([type=checkbox]),select,textarea){font:inherit;width:100%;min-height:44px;border:1px solid #9da6b4;background:#fff;color:inherit;padding:10px;margin-top:6px}
+  .rx-page label{display:block;margin:14px 0}
+  .rx-kind{border:0;padding:0;margin:0 0 8px;display:flex;gap:20px;flex-wrap:wrap}
+  .rx-kind label,.rx-check{display:flex!important;align-items:center;gap:10px;margin:6px 0}
+  .rx-kind input,.rx-check input{width:18px;height:18px;flex:none}
+  .rx-line{border-bottom:1px solid #e0e3e7;padding:8px 0}
+  .rx-size{margin:6px 0 10px 28px!important;font-size:14px}
+  .rx-small{font-size:13px;color:#5a6478;line-height:1.6}
+  .rx-alert{padding:14px;background:#fff1ed}
+  .rx-ok{padding:14px;background:#eef8f0}
+  .rx-policy ul{padding-left:18px;line-height:1.8}
+</style>
