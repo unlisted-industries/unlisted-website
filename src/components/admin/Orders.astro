@@ -1,4 +1,5 @@
 ---
+import ReturnLabel from './ReturnLabel.astro';
 import { returnRequests } from '../../lib/return-requests.js';
 import { orderNo } from '../../lib/order-number.js';
 import { preorderDeposits, preorderNo } from '../../lib/preorder-deposit.js';
@@ -63,6 +64,8 @@ const hookToken = health && env.BOSTA_API_KEY && Astro.url.searchParams.get('set
 const linkedReturns = section==='orders' ? await returnRequests(env.DB,{orders:order?[order.id]:history?['history:'+history.source_id]:shownOrders.map(row=>row.id)}) : [];
 const returnsByOrder = Map.groupBy(linkedReturns,r=>r.order_key);
 const bostaStatus = section === 'orders' ? await bostaStatuses(env.DB, shownOrders.filter((row) => !row.historical).map((row) => row.id)) : {};
+const returnLabels=linkedReturns.map(r=>r.labelKey).filter(Boolean);
+const returnPrinted=await printStatus(env.DB,returnLabels);
 const printed = section === 'orders' ? await printStatus(env.DB, order ? [order.id] : shownOrders.filter((row) => !row.historical).map((row) => row.id)) : {};
 const sendable = (row) => !row.historical && ['new', 'confirmed'].includes(row.status) && !bostaStatus[row.id];
 const printable = shownOrders.filter((row) => !row.historical && bostaStatus[row.id]);
@@ -97,7 +100,7 @@ const actions = order ? [
   {hookToken && <p>Webhook authorization header: X-Bosta-Token <code data-bosta-setup>{hookToken}</code></p>}
 </details>}
 {(order || history) && <section class="panel"><h2>Returns &amp; exchanges</h2>
-  {linkedReturns.length ? <ul>{linkedReturns.map(r=><li><a href={r.href}>{r.kind==='exchange'?'Exchange':'Return'} · {r.label}</a>{r.tracking&&<> · Bosta {r.tracking} · {r.courier}</>}{r.restocked>0&&<> · {r.restocked} restocked</>}</li>)}</ul> : <p>No requests linked.</p>}
+  {linkedReturns.length ? <ul>{linkedReturns.map(r=><li><a href={r.href}>{r.kind==='exchange'?'Exchange':'Return'} · {r.label}</a>{r.tracking&&<> · Bosta {r.tracking} · {r.courierLabel}</>}{r.restocked>0&&<> · {r.restocked} restocked</>}{r.labelKey&&<div class="print-actions"><ReturnLabel id={r.labelKey} status={returnPrinted[r.labelKey]}/></div>}</li>)}</ul> : <p>No requests linked.</p>}
 </section>}
 {history ? <HistoricalOrder order={history} /> : id && !order ? <p>Order was not found.</p> : order ? <>
   <div class="admin-two">
@@ -220,8 +223,8 @@ const actions = order ? [
       <button type="button" class="button" data-printer-open>Printer</button>
       {printable.some((row) => !printed[row.id]?.count) && <button type="button" class="button primary" data-print-unprinted={printable.filter((row) => !printed[row.id]?.count).map((row) => row.id).join(' ')}>Print {printable.filter((row) => !printed[row.id]?.count).length} not printed</button>}
     </div>}
-    {selectable && <div class="bosta-bar"><label class="check"><input type="checkbox" data-select-all aria-label="Select all orders ready to ship" /> Select all</label>
-      <button class="button primary" data-bosta-send hidden>Send to Bosta</button>
+    {(selectable||returnLabels.length>0) && <div class="bosta-bar">{selectable&&<><label class="check"><input type="checkbox" data-select-all aria-label="Select all orders ready to ship" /> Select all</label>
+      <button class="button primary" data-bosta-send hidden>Send to Bosta</button></>}
       <button type="button" class="button primary" data-print-selected hidden>Print label</button></div>}
     <div class="table-wrap"><table>
     <thead><tr>{selectable && <th class="select-col"><span class="visually-hidden">Select</span></th>}<th>Order</th><th>Customer</th><th>Order status</th><th>Payment</th><th>Total</th>{section === 'orders' && !customerEmail && <th>Label</th>}</tr></thead>
@@ -229,7 +232,8 @@ const actions = order ? [
       {selectable && <td class="select-col">{sendable(row) ? <input type="checkbox" name="id" value={row.id} aria-label={'Select order ' + orderReference(row)} />
         : canPrint(row) && <input type="checkbox" name="pick" value={row.id} data-printable aria-label={'Select order ' + orderReference(row)} />}</td>}
       <td><a href={orderHref(row,true)}>{orderReference(row)}</a><br /><small>{displayDate(row.created_at)}</small></td>
-      <td>{row.name}<br /><small>{row.email}</small></td><td><span class="pill">{statusLabel(row)}</span>{returnsByOrder.get(row.id)?.map(r=><small><a href={r.href}>{r.kind==='exchange'?'Exchange':'Return'} · {r.label}</a></small>)}{bostaStatus[row.id]?.whatsapp && <><br /><small>WhatsApp: {bostaStatus[row.id].whatsapp}</small></>}</td>
+      <td>{row.name}<br /><small>{row.email}</small></td><td><span class="pill">{statusLabel(row)}</span>{returnsByOrder.get(row.id)?.map(r=><div><small><a href={r.href}>{r.kind==='exchange'?'Exchange':'Return'} · {r.label}</a>{r.courierLabel&&<> · {r.courierLabel}</>}</small>
+        {r.labelKey&&<ReturnLabel id={r.labelKey} status={returnPrinted[r.labelKey]} select name={r.kind+' '+r.order_ref}/>}</div>)}{bostaStatus[row.id]?.whatsapp && <><br /><small>WhatsApp: {bostaStatus[row.id].whatsapp}</small></>}</td>
       <td>{row.payment_method.toUpperCase()} · {bostaStatus[row.id] ? bostaStatus[row.id].payment : row.payment_status}</td><td>{row.currency === 'EGP' ? money(row.total,true) : (row.total/100).toFixed(2) + ' ' + row.currency}</td>
       {section === 'orders' && !customerEmail && <td class="label-col">{canPrint(row) && <>
         <label class="stuck-check"><input type="checkbox" data-printed={row.id} checked={Boolean(printed[row.id]?.count)} /> Printed</label>
