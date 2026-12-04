@@ -92,7 +92,7 @@ const actions = order ? [
   <p>Background check every five minutes. Latest webhook: {cairoDateTime(health.state.last_hook)?.replace('T',' ') || 'none received'}.</p>
   {health.state.last_error && <p>Last error: {health.state.last_error} · {cairoDateTime(health.state.last_error_at)}</p>}
   <div class="table-wrap"><table><thead><tr><th>Bosta tracking</th><th>Shipment</th><th>Last checked (Cairo)</th><th>Error</th></tr></thead><tbody>{health.parcels.map(p=><tr><td>{p.tracking}</td><td>{p.status || 'Pending'}</td><td>{cairoDateTime(p.checked)}</td><td>{p.error || '—'}</td></tr>)}</tbody></table></div>
-  <h3>Wallet cash cycles</h3><div class="table-wrap"><table><thead><tr><th>Deposit date</th><th>Collected</th><th>Fees</th><th>Wallet credit after fees</th><th>Transfer confirmed by courier</th></tr></thead><tbody>{health.dates.map(d=><tr><td>{d.day}</td><td>{money(d.collected,true)}</td><td>{money(d.fees,true)}</td><td>{money(d.net,true)}</td><td>{money(d.transferred,true)}</td></tr>)}</tbody></table></div>
+  <h3>Wallet cash cycles</h3><div class="table-wrap"><table><thead><tr><th>Deposit date</th><th>Collected</th><th>Fees</th><th>Wallet credit after fees</th><th>Parcel value linked to cash-out</th></tr></thead><tbody>{health.dates.map(d=><tr><td>{d.day}</td><td>{money(d.collected,true)}</td><td>{money(d.fees,true)}</td><td>{money(d.net,true)}</td><td>{money(d.transferred,true)}</td></tr>)}</tbody></table></div>
   {health.entries.length>0 && <><h3>Wallet transactions</h3><ul>{health.entries.map(t=><li>{t.occurred_on} · {t.category} · {money(t.amount,true)} · {t.transaction_id}</li>)}</ul></>}
   {hookToken && <p>Webhook authorization header: X-Bosta-Token <code data-bosta-setup>{hookToken}</code></p>}
 </details>}
