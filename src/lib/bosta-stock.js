@@ -7,6 +7,7 @@ import { ensureRma } from './rma.js';
 const ensureWalletLinks=initializeTables(`CREATE TABLE IF NOT EXISTS bosta_wallet_statement_parcels (
   transaction_id TEXT NOT NULL REFERENCES bosta_wallet_statement(transaction_id),
   tracking TEXT NOT NULL,
+  transfer_ref TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(transaction_id,tracking))`);
 
 export async function bostaStockTotals(db,products) {
@@ -35,12 +36,12 @@ export async function bostaStockTotals(db,products) {
   const byTracking=Map.groupBy(lines,l=>l.tracking);
   const [receipts,pickups]=await Promise.all([
     all(db.prepare("SELECT transaction_id,-amount AS amount FROM bosta_wallet_statement WHERE category='Cash-out' AND amount<=0")),
-    all(db.prepare(`SELECT s.transaction_id,-s.amount AS fee,p.tracking FROM bosta_wallet_statement s
+    all(db.prepare(`SELECT s.transaction_id,-s.amount AS fee,p.tracking,p.transfer_ref FROM bosta_wallet_statement s
       JOIN bosta_wallet_statement_parcels p ON p.transaction_id=s.transaction_id
       WHERE s.category='Pickup Fees' AND s.amount<0 ORDER BY p.tracking`)),
   ]);
   const receiptAmounts=new Map(receipts.map(r=>[r.transaction_id,r.amount]));
-  const totals=new Map(), settlements=new Map();
+  const totals=new Map(), settlements=new Map(), adjustments=new Map();
   function report(project) {
     if(!totals.has(project)) totals.set(project,{collected:0,fees:0,pickupFees:0,net:0,transferred:0,awaiting:0,receiptPending:0,traces:new Set()});
     return totals.get(project);
@@ -87,8 +88,14 @@ export async function bostaStockTotals(db,products) {
     for(const [i,p] of pickupsForFee.entries()) {
       const fee=Math.floor(p.fee*(i+1)/count)-Math.floor(p.fee*i/count);
       allocateParcel(p.tracking,(project,share)=>{
+        const amount=share(fee);
+        if(p.transfer_ref) {
+          const distribution=adjustments.get(p.transfer_ref)||new Map();
+          distribution.set(project,(distribution.get(project)||0)+amount);
+          adjustments.set(p.transfer_ref,distribution);
+        }
         if(!project) return;
-        const figures=report(project), amount=share(fee);
+        const figures=report(project);
         figures.fees+=amount;
         figures.pickupFees+=amount;
         figures.net-=amount;
@@ -98,12 +105,15 @@ export async function bostaStockTotals(db,products) {
   }
   for(const [reference,distribution] of settlements) {
     const receipt=receiptAmounts.get(reference);
-    const parcelNet=[...distribution.values()].reduce((a,b)=>a+b,0);
-    for(const [project,amount] of distribution) {
+    const reconciled=new Map(distribution);
+    for(const [project,fee] of adjustments.get(reference)||[]) {
+      reconciled.set(project,(reconciled.get(project)||0)-fee);
+    }
+    const expected=[...reconciled.values()].reduce((sum,amount)=>sum+amount,0);
+    for(const [project,amount] of reconciled) {
       if(!project) continue;
       const figures=report(project);
-      if(receipt!==undefined && distribution.size===1) figures.transferred+=receipt;
-      else if(receipt===parcelNet) figures.transferred+=amount;
+      if(receipt===expected) figures.transferred+=amount;
       else figures.receiptPending+=amount;
     }
   }
