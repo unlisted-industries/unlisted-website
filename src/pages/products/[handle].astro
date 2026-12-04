@@ -15,6 +15,7 @@ const variant = product?.variants.find((item) => item.id === Astro.url.searchPar
   ?? product?.variants.find(available) ?? product?.variants[0];
 const offerNow = Date.now();
 const current = variant ? offerPrice(product.handle,variant.price,offerNow) : null;
+const original = variant ? Math.max(variant.price, variant.compare_at ?? 0) : null;
 const hasCozyMatch = Boolean(product && Object.hasOwn(cozyMatch, product.handle));
 const cozyHoodie = product?.handle === hoodieHandle;
 const straightLegSweats = product?.handle === sweatsHandle;
@@ -33,22 +34,23 @@ const chart = straightLegSweats ? '/theme/catalog/straight-leg-size-chart.webp' 
       <div class="unl-product-images" aria-label="Product photos">
         {product.images.map((image, index) => <div class="unl-product-image">
           <img src={mediaUrl(image.key)} alt={image.alt} width="1000" height="1333" loading={index ? 'lazy' : 'eager'} />
-          {index === 0 && variant && <OfferPrice original={variant.price} {current} />}
+          {index === 0 && variant && <OfferPrice {original} {current} />}
           {showCozyFit && index === 1 && <span class="unl-model-info">MODEL: 172 CM · 67 KG · WEARS S/M</span>}
         </div>)}
       </div>
       <div class="unl-product-info">
         <h1>{product.title}</h1>
         <Notice />
-        <p class="unl-product-price" data-variant-price>{variant && current < variant.price && <><del class="unl-price-was">{money(variant.price)}</del> </>}<span class="unl-price-now">{money(current)}</span></p>
+        <p class="unl-product-price" data-variant-price>{variant && current < original && <><del class="unl-price-was">{money(original)}</del> </>}<span class="unl-price-now">{money(current)}</span></p>
         {product.variants.some(available) ? <form method="post" action="/api/cart" id="UnlistedBuyForm">
           <label class="unl-size-label" for="UnlistedVariantSelect">{(product.option_names.join(' / ') || 'Variant').toUpperCase()}</label>
           <select id="UnlistedVariantSelect" name="variant" data-variant-picker required>
             {product.variants.map((item) => {
               const variantPrice = offerPrice(product.handle, item.price, offerNow);
+              const variantOriginal = Math.max(item.price, item.compare_at ?? 0);
               return <option value={item.id} disabled={!available(item)} selected={item.id === variant?.id}
-                data-price={money(variantPrice)} data-was={variantPrice < item.price ? money(item.price) : ''}
-                data-discount={offerDiscountLabel(item.price, variantPrice)}>
+                data-price={money(variantPrice)} data-was={variantPrice < variantOriginal ? money(variantOriginal) : ''}
+                data-discount={offerDiscountLabel(variantOriginal, variantPrice)}>
                 {item.title}{available(item) ? '' : ' — SOLD OUT'}
               </option>;
             })}
