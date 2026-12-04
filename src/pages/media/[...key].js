@@ -1,9 +1,21 @@
 import { env } from 'cloudflare:workers';
 
+// Media shipped with the site under /media-seed/ is copied into R2 the first time it is requested,
+// so new product photos can be released through Git without a manual upload.
+async function seedMedia(request, key) {
+  if (!env.ASSETS) return null;
+  const response = await env.ASSETS.fetch(new URL('/media-seed/' + key, request.url));
+  if (!response.ok) return null;
+  const type = response.headers.get('Content-Type')?.split(';')[0] || 'application/octet-stream';
+  await env.MEDIA.put(key, await response.arrayBuffer(), { httpMetadata: { contentType: type } });
+  return env.MEDIA.head(key);
+}
+
 async function readMedia({ request, params }) {
   const key = params.key;
   if (!key || !/^(?:shop|upload)\/[a-z0-9_.-]{1,180}$/i.test(key)) return new Response(null, { status: 404 });
-  const object = await env.MEDIA.head(key);
+  let object = await env.MEDIA.head(key);
+  if (!object) object = await seedMedia(request, key);
   if (!object) return new Response(null, { status: 404 });
   const headers = new Headers({
     'Cache-Control': key.startsWith('upload/') ? 'public, max-age=31536000, immutable' : 'public, max-age=86400',
