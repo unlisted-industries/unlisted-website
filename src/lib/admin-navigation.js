@@ -5,9 +5,7 @@ export const workspaceSections = [
 
 export const websiteSections = [
   { key: 'orders', label: 'Orders' },
-  { key: 'returns', label: 'Returns & exchanges', children: [
-    { key: 'exchanges', label: 'Bosta exchanges' },
-  ] },
+  { key: 'returns', label: 'Returns & exchanges' },
   { key: 'products', label: 'Products', children: [
     { key: 'collections', label: 'Collections' },
     { key: 'inventory', label: 'Stock Management' },
