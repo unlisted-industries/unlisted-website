@@ -1,6 +1,7 @@
 import { initializeTables, all } from './db.js';
 import { bostaDelivery, ensureBostaOrders, saveBostaRecord } from './bosta-orders.js';
-import { ensureRma } from './rma.js';
+import { caseDetail, ensureRma, manageRma } from './rma.js';
+import { ensureExchanges, receiveExchange } from './exchanges.js';
 
 const setup = initializeTables(`
 CREATE TABLE IF NOT EXISTS bosta_sync_state (
@@ -88,6 +89,7 @@ async function refresh(env, tracking) {
     const raw=JSON.parse(d.raw), w=d.wallet;
     const order=await db.prepare("SELECT order_id FROM order_bosta WHERE state='booked' AND tracking=?").bind(tracking).first();
     if (order) await saveBostaRecord(db,order.order_id,d);
+    await reconcileReturn(env,tracking,d,raw);
     const writes=[
       db.prepare("UPDATE rma_shipments SET status=?,updated_at=unixepoch() WHERE provider='bosta' AND tracking=? AND status<>?")
         .bind(d.status,tracking,d.status),
@@ -112,6 +114,47 @@ async function refresh(env, tracking) {
   }
 }
 
+async function reconcileReturn(env,tracking,d,raw) {
+  const db=env.DB;
+  const swaps=await all(db.prepare("SELECT * FROM exchanges WHERE tracking=? AND state IN('booked','received')").bind(tracking));
+  const shipments=await all(db.prepare("SELECT case_id,direction FROM rma_shipments WHERE provider='bosta' AND tracking=?").bind(tracking));
+  if(swaps.length) await db.prepare("UPDATE exchanges SET status=?,updated_at=unixepoch() WHERE tracking=? AND status<>?")
+    .bind(d.status,tracking,d.status).run();
+  if(swaps.length+shipments.length!==1) return; // A duplicated tracking link needs a single confirmed inventory owner.
+  const type=Number(raw.type?.code);
+  if(swaps.length) {
+    const swap=swaps[0];
+    if(d.code!==46 || swap.state!=='booked' || type!==(swap.kind==='exchange'?30:25)) return;
+    try { await receiveExchange(db,swap,true); }
+    catch(e) {
+      if(!/Match each returned item/.test(e.message)) throw e;
+      await db.prepare("UPDATE exchanges SET detail=? WHERE id=? AND state='booked'").bind(e.message,swap.id).run();
+    }
+    return;
+  }
+  const shipment=shipments[0],c=await caseDetail(db,shipment.case_id);
+  if(!c) return;
+  const form=new FormData();
+  form.set('id',c.id); form.set('version',String(c.version));
+  if(shipment.direction==='return' && d.code===46 && [25,30].includes(type) && c.state==='approved') {
+    form.set('operation','receive');
+    form.set('message','Bosta confirmed return to UNLISTED · '+tracking);
+    if(['size','color','changed_mind'].includes(c.reason)) {
+      const items=await all(db.prepare(`SELECT r.line_key FROM rma_lines r JOIN variants v ON v.id=r.variant_id
+        WHERE r.case_id=? AND r.restocked=0 AND v.inventory IS NOT NULL`).bind(c.id));
+      for(const l of items) form.set('restock:'+l.line_key,'on');
+    }
+    await manageRma(env,'Bosta',form);
+  }
+  if(shipment.direction==='replacement' && d.delivered && c.kind==='exchange' && c.state==='received') {
+    await db.prepare("UPDATE rma_replacements SET state='delivered' WHERE case_id=? AND state='shipped'").bind(c.id).run();
+    if(c.payment_verified && c.settlement===0) {
+      form.set('operation','complete'); form.set('reference',tracking);
+      await manageRma(env,'Bosta',form);
+    }
+  }
+}
+
 export async function queueBostaHook(env,tracking,eventKey) {
   await setup(env.DB);
   await env.DB.batch([
@@ -128,10 +171,11 @@ export async function syncBostaOrders(env) {
   await db.prepare('UPDATE bosta_sync_state SET last_run=unixepoch() WHERE id=1').run();
   try {
     if (!env.BOSTA_API_KEY) throw new Error('Missing BOSTA_API_KEY');
-    await Promise.all([ensureBostaOrders(db),ensureRma(db)]);
+    await Promise.all([ensureBostaOrders(db),ensureRma(db),ensureExchanges(db)]);
     await db.prepare(`INSERT OR IGNORE INTO bosta_sync_parcels(tracking)
       SELECT tracking FROM order_bosta WHERE state='booked' AND tracking<>''
-      UNION SELECT tracking FROM rma_shipments WHERE provider='bosta' AND tracking<>''`).run();
+      UNION SELECT tracking FROM rma_shipments WHERE provider='bosta' AND tracking<>''
+      UNION SELECT tracking FROM exchanges WHERE state IN('booked','received') AND tracking<>''`).run();
     const rows=await all(db.prepare(`SELECT tracking FROM bosta_sync_parcels WHERE due<=unixepoch() AND lease<=unixepoch()
       AND (SELECT pause_until FROM bosta_sync_state WHERE id=1)<=unixepoch() ORDER BY due,tracking LIMIT 10`));
     let ok=0;
@@ -155,6 +199,6 @@ export async function bostaFees(db) {
 }
 
 export async function processBostaHook(env,tracking) {
-  await Promise.all([ensureBostaOrders(env.DB),ensureRma(env.DB)]);
+  await Promise.all([ensureBostaOrders(env.DB),ensureRma(env.DB),ensureExchanges(env.DB)]);
   return refresh(env,tracking);
 }
