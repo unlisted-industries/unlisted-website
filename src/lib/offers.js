@@ -17,8 +17,8 @@ export function offerPrice(handle, price, now = Date.now()) {
 
 export function offerDiscountLabel(original, current) {
   if (current == null || current >= original || original <= 0) return '';
-  const percentage = Math.ceil((original - current) * 100 / original);
-  if (percentage === 18 || percentage === 19) return '20% OFF';
+  // Round up to the next multiple of 5 so badges read cleanly (33.4% -> 35%).
+  const percentage = Math.ceil((original - current) * 100 / original / 5) * 5;
   return percentage ? percentage + '% OFF' : '';
 }
 
