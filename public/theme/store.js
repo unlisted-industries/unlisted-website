@@ -143,3 +143,17 @@ if (drawer && drawerOverlay) {
     }
   });
 }
+
+// Size chart popup (same page, × or tap outside to close)
+document.addEventListener('click', event => {
+  const open = event.target.closest('[data-chart-open]');
+  if (open) {
+    const dialog = open.parentElement.querySelector('[data-chart-dialog]');
+    if (dialog) { event.preventDefault(); dialog.showModal ? dialog.showModal() : dialog.setAttribute('open', ''); }
+    return;
+  }
+  const dialog = event.target.closest('[data-chart-dialog]');
+  if (dialog && (event.target === dialog || event.target.closest('[data-chart-close]'))) {
+    dialog.close ? dialog.close() : dialog.removeAttribute('open');
+  }
+});
