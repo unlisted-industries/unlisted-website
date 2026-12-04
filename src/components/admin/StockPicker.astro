@@ -20,13 +20,22 @@ const m = s?.metrics;
 {s && <section class="fin-panel stock-detail" id="stock">
   <div class="fin-panel-heading"><h2>{s.name}</h2><span>{s.products.map((p) => p.name).join(' · ')}</span></div>
   <div class="fin-cards compact">
-    <article class="fin-stat"><span>Paid revenue</span><strong>{egp(s.revenue)}</strong><small>{s.soldPieces} pieces · {s.orders} orders</small></article>
-    <article class="fin-stat"><span>Profit so far</span><strong class:list={[s.profitSoFar < 0 && 'neg']}>{egp(s.profitSoFar)}</strong><small>Sales − stock cost − ads − PR</small></article>
+    <article class="fin-stat"><span>Net product sales</span><strong>{egp(s.revenue)}</strong><small>{s.soldPieces} pieces · {s.orders} orders</small></article>
+    <article class="fin-stat"><span>After recorded costs</span><strong class:list={[s.profitSoFar < 0 && 'neg']}>{egp(s.profitSoFar)}</strong><small>Sales − confirmed stock costs − entered ads &amp; PR − verified Bosta fees</small></article>
     <article class="fin-stat"><span>Profit if all sells</span><strong>{m ? egp(m.profit) : '—'}</strong><small>{m ? 'At ' + egp(s.price) + ' each' : 'Add price and pieces'}</small></article>
     <article class="fin-stat"><span>Break-even</span><strong>{m ? (m.canBreakEven ? m.breakEvenUnits + ' sales' : 'Not possible') : '—'}</strong><small>{m && m.canBreakEven ? Math.max(0, m.breakEvenUnits - s.soldPieces) + ' more to go' : 'Sales to get your money back'}</small></article>
     <article class="fin-stat"><span>Break-even ROAS</span><strong>{m && m.breakEvenROAS !== null ? m.breakEvenROAS.toFixed(2) + '×' : '—'}</strong><small>Meta ROAS must beat this</small></article>
     <article class="fin-stat"><span>Max CPA</span><strong>{m ? egp(m.maxCPA) : '—'}</strong><small>Most you can pay for one sale</small></article>
   </div>
+  <h3>Bosta reconciliation</h3>
+  <dl aria-label="Bosta reconciliation">
+    <div><dt>COD collected</dt><dd>{egp(s.bosta.collected)}</dd></div>
+    <div><dt>Bosta delivery and return fees</dt><dd>{egp(s.bosta.fees)}</dd></div>
+    <div><dt>Net after Bosta fees</dt><dd>{egp(s.bosta.net)}</dd></div>
+    <div><dt>Transferred according to Bosta</dt><dd>{egp(s.bosta.transferred)}</dd></div>
+    <div><dt>Awaiting transfer</dt><dd>{egp(s.bosta.net-s.bosta.transferred)}</dd></div>
+  </dl>
+  <p class="fin-muted">{s.bosta.traces.size} linked parcels. COD can include shipping paid by the customer. Figures use Bosta Wallet cash cycles and transfer references. Shared fees are split by item value across mapped stocks.</p>
   <dl>
     <div><dt>Pieces</dt><dd>{s.pieces ?? '—'} total · {s.soldPieces} sold · {s.prUnits} PR · {s.left ?? '—'} left</dd></div>
     <div><dt>Stock cost</dt><dd>{egp(s.cost)}{s.estimated && ' (includes estimates)'}</dd></div>
