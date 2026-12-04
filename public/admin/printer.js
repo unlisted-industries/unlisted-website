@@ -800,7 +800,7 @@
     printLabels(ids, button);
   });
   document.addEventListener('change', (event) => {
-    if(!event.target.matches?.('input[data-printable]')) return;
+    if(!event.target.matches?.('input[data-printable], input[data-select-all]')) return;
     const area=event.target.closest(printArea);
     const button=area?.querySelector('[data-print-selected]');
     if(!button) return;
