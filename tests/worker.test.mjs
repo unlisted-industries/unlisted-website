@@ -21,6 +21,7 @@ const fixturePdf=Buffer.from('%PDF-1.4\n'+'x'.repeat(200)).toString('base64');
 let refundTimeout=false;
 let bostaCode=10,bostaPrinted=false,returnThrottled=false,returnSettled=false;
 const finishedSwaps=new Set();
+const editedPickup = { details: null, fail: false, writes: [] };
 let runtime, db, admin;
 
 function browser() {
@@ -76,6 +77,17 @@ before(async () => {
       if(url.href==='https://app.bosta.co/api/v2/cities') return Response.json({success:true,data:{list:[{_id:'fixture-cairo',name:'Cairo',nameAr:'القاهرة'},{_id:'fixture-alex',name:'Alexandria'},{_id:'fixture-test',name:'Test city'}]}});
       if(url.href.startsWith('https://app.bosta.co/api/v2/cities/')) return Response.json({success:true,data:[{zoneName:'Fixture zone',districts:[{districtId:'fixture-district',districtName:'Nasr City'}]}]});
       if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/mass-awb?')) { awbCalls.push(url.href); return Response.json({success:true,data:fixturePdf}); }
+      if (url.pathname === '/api/v2/deliveries/business/fixture-edit-pickup') {
+        if (request.method === 'PUT') {
+          const update = await request.json();
+          editedPickup.writes.push(update);
+          if (editedPickup.fail) return Response.json({ success: false, message: 'Fixture pickup is locked' }, { status: 400 });
+          editedPickup.details = update.returnSpecs;
+          return Response.json({ success: true });
+        }
+        return Response.json({ success: true, data: { trackingNumber: 'fixture-edit-pickup', type: { code: 25 },
+          state: { code: 20 }, cod: 0, returnSpecs: editedPickup.details } });
+      }
       if(url.pathname==='/api/v2/deliveries/business/fixture-return-without-id') {
         if(returnThrottled)return new Response('',{status:429,headers:{'Retry-After':'600'}});
         return Response.json({success:true,data:{trackingNumber:'fixture-return-without-id',type:{code:25,value:'Return'},
@@ -125,9 +137,10 @@ before(async () => {
 
 after(async () => { if (runtime) await runtime.dispose(); });
 
-async function customerCheckout(web, email, method = 'cod', coupon = 'COZY10', quantity = 1) {
+async function customerCheckout(web, email, method = 'cod', coupon = 'COZY10', quantity = 1, additionalItem) {
   assert.equal((await web('/')).status, 200);
   assert.equal((await web('/api/cart', { variant: 'v', quantity, action: 'add' })).headers.get('Location'), '/cart');
+  if (additionalItem) assert.equal((await web('/api/cart', { variant: additionalItem.variant, quantity: 1, action: 'add' })).headers.get('Location'), '/cart');
   const input = { name: 'Test Buyer', email, phone: '01000000000', address: 'Test address',
     city: 'Test city', governorate: 'cairo', discount: coupon, payment_method: method };
   const review = await web('/checkout', input);
@@ -136,7 +149,7 @@ async function customerCheckout(web, email, method = 'cod', coupon = 'COZY10', q
   assert.match(html, /REVIEW YOUR ORDER/);
   const field = (name) => new RegExp('name="' + name + '" value="([^"]*)"').exec(html)?.[1];
   const request = { ...input, cart_version: field('cart_version'), checkout_key: field('checkout_key'), quoted_total: field('quoted_total') };
-  assert.equal(request.quoted_total, String(quantity * (coupon ? 54000 : 60000) + 8000));
+  assert.equal(request.quoted_total, String(quantity * (coupon ? 54000 : 60000) + 8000 + (additionalItem?.price ?? 0)));
   assert.match(request.checkout_key, /^[0-9a-f]{48}$/);
   return request;
 }
@@ -909,13 +922,14 @@ test('wallet uses its separate Paymob integration and rejects a signed capture f
   assert.equal((await send({...transaction,integration_id:202})).status,204);
 });
 
-async function rmaSeed(email,quantity=1) {
+async function rmaSeed(email,quantity=1,additionalItem) {
  await db.prepare('DELETE FROM rate_limits').run();
  admin=browser();await admin('/admin/session',{action:'password',password:ownerPassword});
  const web=browser();await web('/account/session',{action:'request',email});
  const token=/token=([a-f0-9]{64})/.exec(mail.at(-1).text)[1];await web('/account/session',{action:'confirm',token});
  await db.prepare("UPDATE variants SET inventory=50,price=60000 WHERE id='v'").run();
- const input=await customerCheckout(web,email,'cod','',quantity),placed=await web('/api/checkout',input);
+ const input=await customerCheckout(web,email,'cod','',quantity,additionalItem);
+ const placed=await web('/api/checkout',input);
  const id=placed.headers.get('Location').split('/').at(-1);
  for(const operation of ['confirm','ship','collect','deliver'])assert.match((await admin('/admin/action',{area:'orders',op:'order',id,operation,tracking:'LOCAL-TEST'})).headers.get('Location'),/saved=1/);
  return {web,id};
@@ -1539,6 +1553,41 @@ test('return & exchange page finds the order by phone and order number, approves
  await db.prepare('UPDATE order_deliveries SET delivered_at=unixepoch()-2*86400 WHERE order_id=?').bind(late.id).run();
  assert.match(await (await web('/return-exchange',{step:'submit',phone:'01000000000',number:String(lateNumber),kind:'return',pick_v:'on'})).text(),/return is confirmed and booked with Bosta/);
  assert.equal(providerBookings.at(-1).type,25);assert.equal(providerBookings.at(-1).cod,0);
+});
+
+test('editing a booked return updates its items on Bosta and keeps one request and the same tracking', async () => {
+  await db.prepare("INSERT INTO variants (id,product_id,title,price,inventory) VALUES ('v-return-pants','p','L',45000,5)").run();
+  const { id } = await rmaSeed('edit-pickup@example.invalid', 1, { variant: 'v-return-pants', price: 45000 });
+  const number = await db.prepare('SELECT number FROM orders WHERE id=?').bind(id).first('number');
+  await admin('/admin/exchanges-action', { op: 'create', kind: 'return', order: String(number), fee: '99', pick_v: 'on' });
+  await db.prepare("UPDATE exchanges SET tracking='fixture-edit-pickup' WHERE order_id=?").bind(id).run();
+  const read = () => db.prepare('SELECT * FROM exchanges WHERE order_id=?').bind(id).first();
+  const original = await read();
+  const detail = await (await admin('/admin/returns?exchange=' + original.id)).text();
+  assert.match(detail, /Edit return items/);
+  assert.match(detail, /Bosta collects 0 EGP/);
+  const bookings = providerBookings.length;
+  const form = { op: 'edit-return-items', id: original.id, previous_lines: original.lines, pick_v: 'on', 'pick_v-return-pants': 'on' };
+  editedPickup.fail = true;
+  const denied = await admin('/admin/exchanges-action', form);
+  assert.match(denied.headers.get('Location'), /error=/);
+  assert.equal((await read()).lines, original.lines);
+  editedPickup.fail = false;
+  const saved = await admin('/admin/exchanges-action', form);
+  assert.match(saved.headers.get('Location'), /saved=1/);
+  const after = await read();
+  assert.deepEqual(JSON.parse(after.lines).map(line => line.variant_id).sort(), ['v', 'v-return-pants']);
+  assert.equal(after.id, original.id);
+  assert.equal(after.tracking, 'fixture-edit-pickup');
+  assert.equal(after.fee, 9900);
+  assert.equal(after.bosta_cod, 0);
+  assert.equal(editedPickup.details.packageDetails.itemsCount, 2);
+  assert.equal('cod' in editedPickup.writes.at(-1), false);
+  assert.equal(providerBookings.length, bookings);
+  assert.equal(await db.prepare('SELECT count(*) AS n FROM exchanges WHERE order_id=?').bind(id).first('n'), 1);
+  const writes = editedPickup.writes.length;
+  assert.match((await admin('/admin/exchanges-action', { ...form, previous_lines: after.lines })).headers.get('Location'), /saved=1/);
+  assert.equal(editedPickup.writes.length, writes);
 });
 
 test('new cash-on-delivery orders are booked on Bosta automatically, once',async()=>{
