@@ -21,7 +21,7 @@ const cozyHoodie = product?.handle === hoodieHandle;
 const straightLegSweats = product?.handle === sweatsHandle;
 const showCozyFit = cozyHoodie || straightLegSweats;
 const foldOverSweats = product?.handle === 'cozy-fold-over-waist-sweatpants-grey';
-const chart = straightLegSweats ? '/theme/catalog/straight-leg-size-chart.webp' : foldOverSweats ? '/theme/catalog/fold-over-size-chart.webp' : mediaUrl(product?.size_chart_key);
+const chart = straightLegSweats ? '/theme/catalog/straight-leg-size-chart.webp' : foldOverSweats ? '/theme/catalog/fold-over-size-chart.webp?v=2' : mediaUrl(product?.size_chart_key);
 ---
 <Store title={product?.title ?? 'Page not found'} noIndex={!product} {offerNow}>
   {!product ? <section class="page"><h1 class="page-title">PRODUCT NOT FOUND</h1><p><a href="/">Back to the collection</a></p></section>
@@ -64,9 +64,14 @@ const chart = straightLegSweats ? '/theme/catalog/straight-leg-size-chart.webp' 
           {showCozyFit && <CozySizeFinder hoodie={cozyHoodie} />}
           {cozyHoodie ? <details><summary>Size chart</summary><HoodieSizeChart /></details>
           : chart && <details><summary>Size chart</summary>
-            <a href={chart} target="_blank" rel="noopener" class="unl-size-chart">
+            <button type="button" class="unl-size-chart" data-chart-open aria-label="Enlarge size chart">
               <img src={chart} alt={product.title + ' size chart'} width="1536" height="1024" loading="lazy" />
-            </a>
+            </button>
+            <dialog class="unl-chart-dialog" data-chart-dialog aria-label="Size chart">
+              <button type="button" class="unl-chart-close" data-chart-close aria-label="Close size chart">×</button>
+              <img src={chart} alt={product.title + ' size chart'} width="1536" height="1024" />
+            </dialog>
+            <script is:inline>{`(()=>{const d=document.querySelector('[data-chart-dialog]'),o=document.querySelector('[data-chart-open]');if(!d||!o)return;o.addEventListener('click',()=>{if(d.showModal)d.showModal();else d.setAttribute('open','')});const c=()=>{if(d.close)d.close();else d.removeAttribute('open')};d.querySelector('[data-chart-close]').addEventListener('click',c);d.addEventListener('click',e=>{if(e.target===d)c()});})();`}</script>
           </details>}
           <details><summary>Description</summary><div class="unl-product-description" set:html={safeHtml(product.description)} /></details>
           <details><summary>Shipping &amp; Returns</summary><p>Delivery in Egypt usually takes 2–4 days after dispatch. Returns and size exchanges are available within 14 days for unworn, unused items in new condition. <a href="/return-exchange">Read the full policy</a>.</p></details>
