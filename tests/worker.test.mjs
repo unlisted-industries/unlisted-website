@@ -1461,7 +1461,7 @@ test('scheduled Bosta reconciliation retries a tracking-only return and counts i
       VALUES('fixture-settlement-sale',?,unixepoch(),53900,2052,51848,'fixture-settlement')`).bind(tracking),
     db.prepare(`INSERT INTO bosta_wallet_statement(transaction_id,occurred_on,category,amount)
       VALUES('fixture-settlement','2026-12-02','Cash-out',-44278),('fixture-pickup-fee','2026-12-01','Pickup Fees',-7000)`),
-    db.prepare("INSERT INTO bosta_wallet_statement_parcels(transaction_id,tracking) VALUES('fixture-pickup-fee',?)").bind(tracking),
+    db.prepare("INSERT INTO bosta_wallet_statement_parcels(transaction_id,tracking,transfer_ref) VALUES('fixture-pickup-fee',?,'fixture-settlement')").bind(tracking),
   ]);
   const reconciled=await (await admin('/admin/finance?stock=fixture-bosta-stock')).text();
   assert.match(reconciled,/Verified Bosta fees<\/dt><dd[^>]*>96\.22 EGP/);
