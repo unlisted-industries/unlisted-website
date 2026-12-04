@@ -1,0 +1,7 @@
+---
+const {id,status,select=false,name='shipment'}=Astro.props;
+---
+{select&&<label class="stuck-check"><input type="checkbox" name="pick" value={id} data-printable aria-label={'Select '+name+' label'}/> Select label</label>}
+<label class="stuck-check"><input type="checkbox" data-printed={id} checked={Boolean(status?.count)}/> Printed</label>
+<label class="stuck-check"><input type="checkbox" data-stuck={id} checked={Boolean(status?.stuck)}/> Stuck</label>
+<button type="button" class="link-button" data-print={id}>Print label</button>
