@@ -1,11 +1,17 @@
-import { all } from './db.js';
+import { all, initializeTables } from './db.js';
 import { bostaFees } from './bosta-sync.js';
 import { ensureExchanges } from './exchanges.js';
 import { ensureBostaOrders } from './bosta-orders.js';
 import { ensureRma } from './rma.js';
 
+const ensureWalletLinks=initializeTables(`CREATE TABLE IF NOT EXISTS bosta_wallet_statement_parcels (
+  transaction_id TEXT NOT NULL REFERENCES bosta_wallet_statement(transaction_id),
+  tracking TEXT NOT NULL,
+  PRIMARY KEY(transaction_id,tracking))`);
+
 export async function bostaStockTotals(db,products) {
   await Promise.all([ensureExchanges(db),ensureBostaOrders(db),ensureRma(db)]);
+  await ensureWalletLinks(db);
   const [cycles,lines]=await Promise.all([
     bostaFees(db),
     all(db.prepare(`WITH parcel_items AS (
@@ -27,32 +33,78 @@ export async function bostaStockTotals(db,products) {
   ]);
   const projectsByProduct=Map.groupBy(products.filter(p=>p.product_id),p=>p.product_id);
   const byTracking=Map.groupBy(lines,l=>l.tracking);
-  const totals=new Map();
-  const seen=new Set();
-  for(const c of cycles) {
-    if(seen.has(c.cycle_id)) continue;
-    seen.add(c.cycle_id);
-    const items=byTracking.get(c.tracking)||[];
+  const [receipts,pickups]=await Promise.all([
+    all(db.prepare("SELECT transaction_id,-amount AS amount FROM bosta_wallet_statement WHERE category='Cash-out' AND amount<=0")),
+    all(db.prepare(`SELECT s.transaction_id,-s.amount AS fee,p.tracking FROM bosta_wallet_statement s
+      JOIN bosta_wallet_statement_parcels p ON p.transaction_id=s.transaction_id
+      WHERE s.category='Pickup Fees' AND s.amount<0 ORDER BY p.tracking`)),
+  ]);
+  const receiptAmounts=new Map(receipts.map(r=>[r.transaction_id,r.amount]));
+  const totals=new Map(), settlements=new Map();
+  function report(project) {
+    if(!totals.has(project)) totals.set(project,{collected:0,fees:0,pickupFees:0,net:0,transferred:0,awaiting:0,receiptPending:0,traces:new Set()});
+    return totals.get(project);
+  }
+  function allocateParcel(tracking,fn) {
+    const items=byTracking.get(tracking)||[];
     const weights=new Map();
     for(const l of items) {
       const matches=new Set((projectsByProduct.get(l.product_id)||[]).map(p=>p.project_id));
       const project=l.project_id||(matches.size===1?[...matches][0]:null);
       weights.set(project,(weights.get(project)||0)+(l.value>0?l.value:1));
     }
+    if(!weights.size) weights.set(null,1);
     const total=[...weights.values()].reduce((a,b)=>a+b,0);
     let preceding=0;
     for(const [project,weight] of weights) {
       const share=amount=>Math.floor(amount*(preceding+weight)/total)-Math.floor(amount*preceding/total);
-      if(project) {
-        const amounts=totals.get(project)||{collected:0,fees:0,net:0,transferred:0,traces:new Set()};
-        amounts.collected+=share(c.collected);
-        amounts.fees+=share(c.fees);
-        amounts.net+=share(c.net);
-        if(c.transfer_ref) amounts.transferred+=share(c.net);
-        amounts.traces.add(c.tracking);
-        totals.set(project,amounts);
-      }
+      fn(project,share);
       preceding+=weight;
+    }
+  }
+  const seen=new Set();
+  for(const c of cycles) {
+    if(seen.has(c.cycle_id)) continue;
+    seen.add(c.cycle_id);
+    allocateParcel(c.tracking,(project,share)=>{
+      if(project) {
+        const figures=report(project);
+        figures.collected+=share(c.collected);
+        figures.fees+=share(c.fees);
+        figures.net+=share(c.net);
+        if(!c.transfer_ref) figures.awaiting+=share(c.net);
+        figures.traces.add(c.tracking);
+      }
+      if(c.transfer_ref) {
+        const distribution=settlements.get(c.transfer_ref)||new Map();
+        distribution.set(project,(distribution.get(project)||0)+share(c.net));
+        settlements.set(c.transfer_ref,distribution);
+      }
+    });
+  }
+  for(const pickupsForFee of Map.groupBy(pickups,p=>p.transaction_id).values()) {
+    const count=pickupsForFee.length;
+    for(const [i,p] of pickupsForFee.entries()) {
+      const fee=Math.floor(p.fee*(i+1)/count)-Math.floor(p.fee*i/count);
+      allocateParcel(p.tracking,(project,share)=>{
+        if(!project) return;
+        const figures=report(project), amount=share(fee);
+        figures.fees+=amount;
+        figures.pickupFees+=amount;
+        figures.net-=amount;
+        figures.traces.add(p.tracking);
+      });
+    }
+  }
+  for(const [reference,distribution] of settlements) {
+    const receipt=receiptAmounts.get(reference);
+    const parcelNet=[...distribution.values()].reduce((a,b)=>a+b,0);
+    for(const [project,amount] of distribution) {
+      if(!project) continue;
+      const figures=report(project);
+      if(receipt!==undefined && distribution.size===1) figures.transferred+=receipt;
+      else if(receipt===parcelNet) figures.transferred+=amount;
+      else figures.receiptPending+=amount;
     }
   }
   return totals;
