@@ -1,6 +1,6 @@
 import { all, initializeTables, makeToken } from './db.js';
 import { StoreError } from './http.js';
-import { bostaDelivery, bostaLookup, bostaReady } from './bosta-orders.js';
+import { bostaLookup, bostaReady } from './bosta-orders.js';
 import { limitRequest } from './auth.js';
 import { ensureReturns } from './returns.js';
 
@@ -119,7 +119,7 @@ export async function createExchange(env, order, { kind, lines, fee = DEFAULT_FE
     .bind(id, order.id, order.number, kind, source, JSON.stringify(lines), fee, String(note).slice(0, 800), queue ? 'queued' : 'requested').run();
   await alert(env, `${kind === 'exchange' ? '🔁 EXCHANGE' : '↩️ RETURN'} request · order #${order.number}\n${order.name} · ${order.phone}\n` +
     lines.map((l) => `${l.quantity} × ${l.title} ${l.size}${l.to_size ? ' → ' + l.to_size : ''}`).join('\n') +
-    (note ? '\nNote: ' + note : '') + (queue ? '\nApproved automatically. Sending to Bosta now.' : '\nApprove: https://unlisted-shop.com/admin/exchanges?id=' + id));
+    (note ? '\nNote: ' + note : '') + (queue ? '\nApproved automatically. Sending to Bosta now.' : '\nApprove: https://unlisted-shop.com/admin/returns?exchange=' + id));
   return id;
 }
 
@@ -129,7 +129,7 @@ export async function sendCustomerRequest(env, id) {
   try { return await bookExchange(env, id); }
   catch (e) {
     const x = await env.DB.prepare('SELECT order_number, kind, state, detail FROM exchanges WHERE id=?').bind(id).first();
-    if (x && x.state !== 'queued') await alert(env, `⚠️ Bosta did not book the ${x.kind} for order #${x.order_number}: ${x.detail || e.message}\nOpen it: https://unlisted-shop.com/admin/exchanges?id=${id}`);
+    if (x && x.state !== 'queued') await alert(env, `⚠️ Bosta did not book the ${x.kind} for order #${x.order_number}: ${x.detail || e.message}\nOpen it: https://unlisted-shop.com/admin/returns?exchange=${id}`);
     return '';
   }
 }
@@ -264,9 +264,7 @@ export async function manageExchange(env, form) {
   }
   if (op === 'received') {
     if (x.state !== 'booked') throw new StoreError('Book it on Bosta first.');
-    const back = form.get('restock') === 'on' ? parseLines(x).map((l) =>
-      db.prepare('UPDATE variants SET inventory=inventory+? WHERE id=? AND inventory IS NOT NULL').bind(l.quantity, l.variant_id)) : [];
-    await db.batch([db.prepare(`UPDATE exchanges SET state='received', restocked=?, updated_at=unixepoch() WHERE id=? AND state='booked'`).bind(back.length ? 1 : 0, id), ...back]);
+    await receiveExchange(db,x,form.get('restock')==='on');
     return;
   }
   if (op === 'cancel') {
@@ -303,7 +301,7 @@ async function pushFee(env, x) {
   if (!ok) throw new StoreError('Bosta did not change the amount: ' + why);
 }
 
-// Cron: send queued requests and refresh Bosta status of booked ones.
+// Shipment status is reconciled by the shared Bosta sync.
 export async function runExchanges(env) {
   if (!bostaReady(env)) return;
   await ensureExchanges(env.DB);
@@ -313,8 +311,17 @@ export async function runExchanges(env) {
   for (const x of await all(env.DB.prepare(`SELECT * FROM exchanges WHERE state='booked' AND bosta_cod IS NOT NULL AND bosta_cod<>fee AND detail NOT LIKE 'Fee not changed%' LIMIT 5`))) {
     try { await pushFee(env, x); } catch { /* Reason saved on the row. */ }
   }
-  for (const x of await all(env.DB.prepare(`SELECT id, tracking, status FROM exchanges WHERE state='booked' AND tracking<>'' AND updated_at < unixepoch()-1500 ORDER BY updated_at LIMIT 10`))) {
-    const d = await bostaDelivery(env, x.tracking);
-    await env.DB.prepare('UPDATE exchanges SET status=?, updated_at=unixepoch() WHERE id=?').bind(d && !d.error ? d.status : x.status, x.id).run();
-  }
+}
+// Restock and close in one D1 transaction, including concurrent owner actions and webhook replays.
+export async function receiveExchange(db,x,restock) {
+  const lines=parseLines(x);
+  const missing=restock && (!lines.length || await db.prepare(`SELECT count(*) AS n FROM json_each(?)
+    LEFT JOIN variants v ON v.id=json_extract(value,'$.variant_id') WHERE v.inventory IS NULL`).bind(x.lines).first('n'));
+  if(missing) throw new StoreError('Match each returned item to a tracked inventory size before restocking.');
+  const guard="EXISTS(SELECT 1 FROM exchanges WHERE id=? AND state='booked' AND tracking=?)";
+  const commands=restock?lines.map(l=>db.prepare(`UPDATE variants SET inventory=inventory+? WHERE id=? AND ${guard}`)
+    .bind(l.quantity,l.variant_id,x.id,x.tracking)):[];
+  commands.push(db.prepare(`UPDATE exchanges SET state='received',restocked=?,updated_at=unixepoch() WHERE id=? AND state='booked' AND tracking=?`)
+    .bind(Number(restock),x.id,x.tracking));
+  await db.batch(commands);
 }
