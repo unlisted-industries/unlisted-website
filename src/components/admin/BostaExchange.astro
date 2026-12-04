@@ -15,9 +15,14 @@ const rows = focus ? await all(env.DB.prepare(`SELECT x.*,o.name,o.phone FROM ex
 const printable=rows.filter(r=>r.tracking&&['booked','received'].includes(r.state));
 const labels=await printStatus(env.DB,printable.map(r=>'ex-'+r.id));
 const done = Astro.url.searchParams.get('booked');
+const editableReturn = rows.find((row) => row.kind === 'return' && row.state === 'booked' && row.tracking && bostaReady(env));
+const returnOrder = editableReturn ? await orderWithSizes(env.DB, { sql: 'o.id=?', values: [editableReturn.order_id] }) : null;
+const selectedItems = new Set(editableReturn ? parseLines(editableReturn).map((line) => line.variant_id) : []);
+const editError = focus && Astro.url.searchParams.get('error');
 ---
 {focus && <p><a href="/admin/returns">← All requests</a></p>}
   {done && <p class="panel">Booked on Bosta. Tracking <strong>{done}</strong>.</p>}
+  {editError && <p class="panel" role="alert">{editError}</p>}
   {!bostaReady(env) && <p class="panel">Bosta is not connected, so nothing can be sent automatically.</p>}
 
   {!focus && <details class="panel" open={!!n}>
@@ -50,7 +55,7 @@ const done = Astro.url.searchParams.get('booked');
       <thead><tr><th>Order</th><th>Type</th><th>Items</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>{rows.map((x) => <tr id={x.id} class={focus === x.id ? 'selected' : undefined}>
         <td><a href={'/admin/orders?order=' + x.order_id}>#{x.order_number}</a><small>{x.name} · {x.phone}</small><small>{displayDate(x.created_at)} · {x.source === 'owner' ? 'by you' : 'by customer'}</small></td>
-        <td>{x.kind === 'exchange' ? 'Exchange' : 'Return'}<small>Fee {money(x.fee, true)}</small></td>
+        <td>{x.kind === 'exchange' ? 'Exchange' : 'Return'}<small>{x.kind === 'return' ? 'Recorded fee' : 'Fee'} {money(x.fee, true)}</small>{x.kind === 'return' && x.bosta_cod === 0 && <small>Bosta collects 0 EGP</small>}</td>
         <td>{parseLines(x).map((l) => <div>{l.quantity} × {l.title} {l.size}{l.to_size && <> → <strong>{l.to_size}</strong></>}</div>)}{x.note && <small>{x.note}</small>}</td>
         <td><span class="pill">{x.state === 'received' ? 'Done' : stateLabels[x.state]}</span>{x.tracking && <small>Tracking <strong>{x.tracking}</strong>{x.status && ' · ' + x.status}</small>}{x.restocked ? <small>Returned items restocked</small> : null}{x.detail && <small>{x.detail}</small>}</td>
         <td>
@@ -77,3 +82,16 @@ const done = Astro.url.searchParams.get('booked');
         </td>
       </tr>)}</tbody></table></div>}
   </section>}
+
+  {returnOrder && <details class="panel" open={!!editError}>
+    <summary>Edit return items</summary>
+    <form method="post" action="/admin/exchanges-action" class="admin-form">
+      <input type="hidden" name="id" value={editableReturn.id} />
+      <input type="hidden" name="op" value="edit-return-items" />
+      <input type="hidden" name="previous_lines" value={editableReturn.lines} />
+      <p>Select the items for the existing Bosta pickup {editableReturn.tracking}.</p>
+      {returnOrder.items.map((item) => <label class="check"><input type="checkbox" name={'pick_' + item.variant_id} checked={selectedItems.has(item.variant_id)} /> {item.quantity} × {item.product_title} · {item.variant_title}</label>)}
+      <p>Bosta customer return pickups support refund amounts only. The courier collection fee cannot be edited here.</p>
+      <button class="button primary">Save items on Bosta and UNLISTED</button>
+    </form>
+  </details>}
