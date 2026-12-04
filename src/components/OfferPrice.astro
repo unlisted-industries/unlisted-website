@@ -9,12 +9,18 @@ const discount = offerDiscountLabel(original, current);
   .offer-discount {
     inset-inline-end: auto;
     right: 12px;
-    color: var(--red);
+    padding: 6px 10px;
+    background: #c8102e;
+    border: 0;
+    border-radius: 4px;
+    color: #fff;
     font-size: 12px;
     font-weight: 800;
+    letter-spacing: .06em;
+    box-shadow: 0 2px 6px rgb(0 0 0 / .15);
   }
   .offer-discount[hidden] { display: none; }
   @media (max-width: 640px) {
-    .offer-discount { right: 6px; }
+    .offer-discount { right: 6px; padding: 4px 7px; font-size: 11px; }
   }
 </style>
