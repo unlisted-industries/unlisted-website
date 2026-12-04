@@ -7,6 +7,7 @@ const url = product.preorder ? '/?preorder=' + product.handle : '/products/' + p
 const image = product.images[0];
 const catalogImages = {
   'shop/unlisted-cozy-fold-grey-1.png': '/theme/catalog/fold-over-grey-cutout-v2.png',
+  'upload/cozy-fold-grey-1-v2.webp': '/theme/catalog/fold-over-grey-cutout-v2.png',
   'shop/unlisted-cozy-straight-grey-1.png': '/theme/catalog/straight-leg-grey-cutout.png',
 };
 const imageSource = catalogImages[image?.key] ?? mediaUrl(image?.key);
