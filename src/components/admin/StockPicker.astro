@@ -30,12 +30,14 @@ const m = s?.metrics;
   <h3>Bosta reconciliation</h3>
   <dl aria-label="Bosta reconciliation">
     <div><dt>COD collected</dt><dd>{egp(s.bosta.collected)}</dd></div>
-    <div><dt>Bosta delivery and return fees</dt><dd>{egp(s.bosta.fees)}</dd></div>
+    <div><dt>Verified Bosta fees</dt><dd>{egp(s.bosta.fees)}</dd></div>
+    {s.bosta.pickupFees>0&&<div><dt>Pickup fees included above</dt><dd>{egp(s.bosta.pickupFees)}</dd></div>}
     <div><dt>Net after Bosta fees</dt><dd>{egp(s.bosta.net)}</dd></div>
-    <div><dt>Transferred according to Bosta</dt><dd>{egp(s.bosta.transferred)}</dd></div>
-    <div><dt>Awaiting transfer</dt><dd>{egp(s.bosta.net-s.bosta.transferred)}</dd></div>
+    <div><dt>Cash-outs on Bosta receipts</dt><dd>{egp(s.bosta.transferred)}</dd></div>
+    <div><dt>Awaiting transfer</dt><dd>{egp(s.bosta.awaiting)}</dd></div>
+    {s.bosta.receiptPending!==0&&<div><dt>Parcel value awaiting receipt reconciliation</dt><dd>{egp(s.bosta.receiptPending)}</dd></div>}
   </dl>
-  <p class="fin-muted">{s.bosta.traces.size} linked parcels. COD can include shipping paid by the customer. Figures use Bosta Wallet cash cycles and transfer references. Shared fees are split by item value across mapped stocks.</p>
+  <p class="fin-muted">{s.bosta.traces.size} linked parcels. COD can include shipping paid by the customer. Figures use Bosta Wallet cash cycles and verified receipts. Shared fees are split by item value across mapped stocks.</p>
   <dl>
     <div><dt>Pieces</dt><dd>{s.pieces ?? '—'} total · {s.soldPieces} sold · {s.prUnits} PR · {s.left ?? '—'} left</dd></div>
     <div><dt>Stock cost</dt><dd>{egp(s.cost)}{s.estimated && ' (includes estimates)'}</dd></div>
