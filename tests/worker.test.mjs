@@ -1454,8 +1454,19 @@ test('scheduled Bosta reconciliation retries a tracking-only return and counts i
   await db.prepare("INSERT INTO ops_projects(id,name,business,state) VALUES('fixture-bosta-stock','Bosta test stock','UNLISTED','Active')").run();
   await db.prepare("INSERT INTO ops_allocations(source,order_id,line_key,project_id,actor,note) VALUES('website',?,'v','fixture-bosta-stock','test','exact match')").bind(id).run();
   const finance=await (await admin('/admin/finance?stock=fixture-bosta-stock')).text();
-  assert.match(finance,/Bosta delivery and return fees<\/dt><dd[^>]*>5\.7 EGP/);
-  assert.match(finance,/Transferred according to Bosta<\/dt><dd[^>]*>-5\.7 EGP/);
+  assert.match(finance,/Verified Bosta fees<\/dt><dd[^>]*>5\.7 EGP/);
+  assert.match(finance,/Parcel value awaiting receipt reconciliation<\/dt><dd[^>]*>-5\.7 EGP/);
+  await db.batch([
+    db.prepare(`INSERT INTO bosta_wallet_cycles(cycle_id,tracking,deposited,collected,fees,net,transfer_ref)
+      VALUES('fixture-settlement-sale',?,unixepoch(),53900,2052,51848,'fixture-settlement')`).bind(tracking),
+    db.prepare(`INSERT INTO bosta_wallet_statement(transaction_id,occurred_on,category,amount)
+      VALUES('fixture-settlement','2026-12-02','Cash-out',-44278),('fixture-pickup-fee','2026-12-01','Pickup Fees',-7000)`),
+    db.prepare("INSERT INTO bosta_wallet_statement_parcels(transaction_id,tracking) VALUES('fixture-pickup-fee',?)").bind(tracking),
+  ]);
+  const reconciled=await (await admin('/admin/finance?stock=fixture-bosta-stock')).text();
+  assert.match(reconciled,/Verified Bosta fees<\/dt><dd[^>]*>96\.22 EGP/);
+  assert.match(reconciled,/Cash-outs on Bosta receipts<\/dt><dd[^>]*>442\.78 EGP/);
+  assert.doesNotMatch(reconciled,/Parcel value awaiting receipt reconciliation/);
   assert.match(await (await admin('/admin/orders')).text(),/fixture-settlement/);
 });
 
