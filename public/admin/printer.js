@@ -645,7 +645,7 @@
       el.textContent = on ? 'Printed' + (count > 1 ? ' ' + count + ' times' : '') + ' \u00b7 just now' : 'Not printed yet';
     });
     const rest = document.querySelector('[data-print-unprinted]');
-    if (rest) {
+    if (rest && /^[0-9a-f]{32}$/.test(id)) {
       const list = rest.dataset.printUnprinted.split(' ').filter((x) => x && x !== id);
       if (!on) list.push(id);
       rest.dataset.printUnprinted = list.join(' ');
@@ -781,6 +781,8 @@
       : again.length + ' of these labels were already printed. Print those again too?');
     return ok ? ids : ids.filter((id) => !again.includes(id));
   };
+  const printArea = '[data-print-batch], [data-bosta-form]';
+  const selectedLabels = (area) => [...(area?.querySelectorAll('input[data-printable]:checked') || [])];
   document.addEventListener('click', (event) => {
     const one = event.target.closest('[data-print]');
     const rest = event.target.closest('[data-print-unprinted]');
@@ -789,7 +791,7 @@
     if (!button) return;
     if (busy) return say('Still printing the last label\u2026');
     let ids = one ? [one.dataset.print] : rest ? rest.dataset.printUnprinted.split(' ').filter(Boolean)
-      : [...document.querySelectorAll('[data-bosta-form] input[data-printable]:checked')].map((box) => box.value);
+      : selectedLabels(selected.closest(printArea)).map((box) => box.value);
     ids = [...new Set(ids)];
     if (!ids.length) return;
     ids = confirmReprint(ids);
@@ -797,17 +799,18 @@
     if (go(ids)) return;
     printLabels(ids, button);
   });
-  // "Print selected" appears when orders are ticked.
-  const selectedButton = document.querySelector('[data-print-selected]');
-  document.querySelector('[data-bosta-form]')?.addEventListener('change', () => {
-    if (!selectedButton) return;
-    const count = document.querySelectorAll('[data-bosta-form] input[data-printable]:checked').length;
-    selectedButton.hidden = count === 0;
-    selectedButton.textContent = count === 1 ? 'Print label' : 'Print ' + count + ' labels';
+  document.addEventListener('change', (event) => {
+    if(!event.target.matches?.('input[data-printable]')) return;
+    const area=event.target.closest(printArea);
+    const button=area?.querySelector('[data-print-selected]');
+    if(!button) return;
+    const count=selectedLabels(area).length;
+    button.hidden=count===0;
+    button.textContent=count===1?'Print label':'Print '+count+' labels';
   });
 
   // Opened from Safari with ?print=: one tap prints them (Bluetooth needs a tap to start).
-  const queued = (new URL(location.href).searchParams.get('print') || '').split(',').filter((id) => /^[0-9a-f]{32}$/.test(id)).slice(0, 50);
+  const queued = (new URL(location.href).searchParams.get('print') || '').split(',').filter((id) => /^(?:[0-9a-f]{32}|ex-[0-9a-f]{32}|rma-[0-9a-f]{32}-(?:return|replacement))$/.test(id)).slice(0, 50);
   if (queued.length && navigator.bluetooth) {
     const bar = document.createElement('div');
     bar.className = 'print-ready-bar';
