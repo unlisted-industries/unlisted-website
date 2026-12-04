@@ -5,6 +5,21 @@ import { initializeTables } from './db.js';
 
 export const pixelId = '2193064114941333';
 const ensureContext = initializeTables('CREATE TABLE IF NOT EXISTS meta_order_context (order_id TEXT PRIMARY KEY, ip TEXT, ua TEXT, fbp TEXT, fbc TEXT, url TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch()))');
+const ensureStatus = initializeTables('CREATE TABLE IF NOT EXISTS meta_capi_status (event TEXT PRIMARY KEY, ok INTEGER NOT NULL, status INTEGER, message TEXT, at INTEGER NOT NULL DEFAULT (unixepoch()))');
+
+// Keeps the latest Meta answer per event type so the owner can see whether the Conversions API works.
+async function recordStatus(env, event, response) {
+  try {
+    let message = null;
+    if (!response.ok) {
+      const data = await response.clone().json().catch(() => ({}));
+      message = String(data.error?.error_user_msg ?? data.error?.message ?? 'HTTP ' + response.status).slice(0, 300);
+    } else if (Math.random() > 0.1) return;
+    await ensureStatus(env.DB);
+    await env.DB.prepare('INSERT INTO meta_capi_status (event, ok, status, message, at) VALUES (?, ?, ?, ?, unixepoch()) ON CONFLICT(event) DO UPDATE SET ok = excluded.ok, status = excluded.status, message = excluded.message, at = excluded.at')
+      .bind(event, response.ok ? 1 : 0, response.status, message).run();
+  } catch { /* Tracking never blocks shopping. */ }
+}
 
 async function hash(value) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -52,6 +67,7 @@ export async function sendPurchase(env, { id, eventId, value, email, phone, name
         custom_data: { currency: 'EGP', value: Math.round(value) / 100, content_ids: contentIds, content_type: 'product', num_items: numItems },
       }] }),
     });
+    await recordStatus(env, 'Purchase', response);
     return response.ok;
   } catch { return false; }
 }
@@ -96,6 +112,7 @@ export async function sendPageView(env, context, { id, url }) {
         user_data: { client_ip_address: context.request.headers.get('CF-Connecting-IP') ?? undefined, client_user_agent: ua.slice(0, 400), fbp: cookie('_fbp'), fbc },
       }] }),
     });
+    await recordStatus(env, 'PageView', response);
     return response.ok;
   } catch { return false; }
 }
