@@ -4,7 +4,7 @@ export const cozyHandles = [hoodieHandle, sweatsHandle];
 export const saleStartsAt = Date.parse('2026-11-27T00:00:00+02:00');
 export const saleEndsAt = Date.parse('2026-11-29T00:00:00+02:00');
 export const salePrice = 44900;
-export const setRegularPrice = 114900;
+export const setRegularPrice = 114800;
 export const setPrice = 94900;
 
 export function blackFridayActive(now = Date.now()) {
