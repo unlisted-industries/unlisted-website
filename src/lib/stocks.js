@@ -1,4 +1,4 @@
-import { acceptedOrder } from './checkout.js';
+import { bostaStockTotals } from './bosta-stock.js';
 import { all, initializeTables, makeToken, statements } from './db.js';
 import { ensureOperations } from './operations.js';
 import { ensureSimpleFinance, stockMetrics } from './finance-simple.js';
@@ -25,14 +25,22 @@ function readJson(value, fallback) {
 
 // Paid product revenue (after discounts, excluding shipping) by product, from Shopify history and the website.
 export async function productSales(db) {
-  const [variants, historical, website] = await statements(db, [
+  const [variants, historical, website, legacyRefunds, caseRefunds] = await statements(db, [
     ['SELECT id, product_id FROM variants'],
     [`SELECT o.source_id, o.line_items, d.data FROM shopify_orders o
       LEFT JOIN shopify_order_details d ON d.source_id=o.source_id
-      WHERE o.currency='EGP' AND o.cancelled_at IS NULL AND lower(o.payment) NOT IN ('voided','expired')
+      WHERE o.currency='EGP' AND o.cancelled_at IS NULL AND lower(o.payment) IN ('paid','partially_refunded','refunded')
       AND NOT EXISTS (SELECT 1 FROM finance_order_links l WHERE l.shopify_source_id=o.source_id)`],
     [`SELECT o.id, o.subtotal, o.discount, i.variant_id, i.quantity, i.price
-      FROM order_items i JOIN orders o ON o.id=i.order_id WHERE ${acceptedOrder} ORDER BY o.id,i.variant_id`],
+      FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.currency='EGP' AND o.status<>'cancelled' AND o.payment_status='paid' ORDER BY o.id,i.variant_id`],
+    [`SELECT r.order_id,r.variant_id,r.quantity,
+      min(r.refund_amount,round(i.price*r.quantity*(o.subtotal-o.discount)*1.0/nullif(o.subtotal,0))) refund_amount
+      FROM order_returns r JOIN orders o ON o.id=r.order_id JOIN order_items i ON i.order_id=r.order_id AND i.variant_id=r.variant_id
+      WHERE r.kind='refund' AND r.state='completed' AND o.payment_status='paid' AND o.status<>'cancelled'`],
+    [`SELECT c.id,c.source_key,l.variant_id,l.quantity,l.value FROM rma_cases c JOIN rma_lines l ON l.case_id=c.id
+      JOIN orders o ON c.source_key='website:'||o.id
+      WHERE o.payment_status='paid' AND o.status<>'cancelled' AND c.kind IN('refund','credit') AND c.state='completed' AND
+      EXISTS(SELECT 1 FROM rma_ledger WHERE case_id=c.id AND kind=c.kind)`],
   ]);
   const productOf = new Map(variants.results.map((v) => [v.id, v.product_id]));
   const sales = new Map();
@@ -56,6 +64,8 @@ export async function productSales(db) {
     add(line.variant_id, 'website:' + line.id, line.quantity, value - (cumulative - allocated));
     allocated = cumulative;
   }
+  for(const r of legacyRefunds.results) add(r.variant_id,'website:'+r.order_id,-r.quantity,-r.refund_amount);
+  for(const r of caseRefunds.results) add(r.variant_id,r.source_key,-r.quantity,-r.value);
   return sales;
 }
 
@@ -70,6 +80,7 @@ export async function stockList(db) {
     all(db.prepare('SELECT product_id, max(price) price FROM variants WHERE active=1 GROUP BY product_id')),
     productSales(db),
   ]);
+  const courier=await bostaStockTotals(db,products);
   return projects.map((project) => {
     const own = products.filter((p) => p.project_id === project.id);
     const set = settings.find((s) => s.project_id === project.id) ?? {};
@@ -87,12 +98,15 @@ export async function stockList(db) {
     }, { value: 0, quantity: 0, orders: new Set() });
     const ads = set.ads ?? 0;
     const metrics = pieces && price ? stockMetrics({ quantity: pieces, total_cost: cost, price, fees: 0, ads, pr_units: Math.min(pieces, pr.units ?? 0), pr_cost: pr.cost ?? 0 }) : null;
+    const bosta=courier.get(project.id)||{collected:0,fees:0,pickupFees:0,net:0,transferred:0,awaiting:0,receiptPending:0,traces:new Set()};
+    const confirmedCost=lines.filter(c=>['paid','unpaid'].includes(c.state)).reduce((n,c)=>n+c.amount,0);
     return {
+      bosta, confirmedCost,
       ...project, products: own, costs: lines, cost, estimated: lines.some((c) => c.state === 'estimate'),
       pieces, price, ads, prUnits: pr.units ?? 0, prCost: pr.cost ?? 0,
       revenue: sold.value, soldPieces: sold.quantity, orders: sold.orders.size,
       left: pieces === null ? null : Math.max(0, pieces - sold.quantity - (pr.units ?? 0)),
-      profitSoFar: sold.value - cost - ads - (pr.cost ?? 0),
+      profitSoFar: sold.value - confirmedCost - ads - (pr.cost ?? 0) - bosta.fees,
       metrics,
     };
   });

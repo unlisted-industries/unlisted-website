@@ -20,6 +20,7 @@ const providerRefunds=[],providerBookings=[],awbCalls=[];
 const fixturePdf=Buffer.from('%PDF-1.4\n'+'x'.repeat(200)).toString('base64');
 let refundTimeout=false;
 let bostaCode=10,bostaPrinted=false,returnThrottled=false,returnSettled=false;
+const finishedSwaps=new Set();
 let runtime, db, admin;
 
 function browser() {
@@ -81,6 +82,9 @@ before(async () => {
           state:{code:46,value:'Returned to business'},cod:0,wallet:{cashCycle:{_id:'r-cycle',deposited_at:'2026-12-01T18:58:02Z',
           cod:'0.00',bosta_fees:'5.70',deposited_amt:-5.70},cashout:returnSettled?{transaction_id:'fixture-settlement',transaction_date:'2026-12-02T00:00:00Z',amount:'9999.99'}:{next_cashout_date:'2026-12-02'}}}});
       }
+      if(finishedSwaps.has(url.pathname.split('/').at(-1))) return Response.json({success:true,data:{
+        trackingNumber:url.pathname.split('/').at(-1),type:{code:30,value:'Exchange'},state:{code:46,value:'Returned to business'},cod:99
+      }});
       if(url.href.startsWith('https://app.bosta.co/api/v2/deliveries/business/fixture-track-')) return Response.json({success:true,data:{type:{code:10,value:'Send'},state:{code:bostaCode,value:bostaCode===45?'Delivered':'Pickup requested'},cod:680,attemptsCount:0,confirmationStatus:{latestSource:'whatsapp',value:'confirmed'},wallet:{cashCycle:bostaCode===45?{_id:request.url.split('/').at(-1),cod:'680.00',bosta_fees:'20.52',deposited_amt:659.48,deposited_at:'2026-12-01T18:58:02Z'}:null,cashout:{next_cashout_date:'2026-12-02'}},dropOffAddress:{firstLine:'Test address',city:{name:'Cairo'},district:{name:'Nasr City'}},...(bostaPrinted?{latestAWBPrintDate:'2026-11-29T21:32:28.295Z',log:[{actionType:'CREATE'},{actionType:'AWB_PRINTING_LOG'},{actionType:'AWB_PRINTING_LOG'},{actionType:'AWB_PRINTING_LOG'}]}:{})}});
       if(url.href==='https://app.bosta.co/api/v2/deliveries?apiVersion=1') {
         providerBookings.push(await request.json());return Response.json({success:true,data:{_id:'fixture-booking-'+providerBookings.length,trackingNumber:'fixture-track-'+providerBookings.length,state:{code:10,value:'Pickup requested'}}});
@@ -1420,6 +1424,8 @@ test('scheduled Bosta reconciliation retries a tracking-only return and counts i
   await db.prepare("INSERT INTO rma_shipments(case_id,direction,provider,tracking,status) VALUES(?,'return','bosta',?,'In progress')")
     .bind(review.request_id,tracking).run();
   const cron=async()=> (await runtime.getWorker()).scheduled({cron:'*/5 * * * *'});
+  await db.prepare("UPDATE rma_cases SET state='approved' WHERE id=?").bind(review.request_id).run();
+  const stock=await db.prepare("SELECT inventory FROM variants WHERE id='v'").first('inventory');
   returnThrottled=true;
   try {
     await cron();
@@ -1440,6 +1446,27 @@ test('scheduled Bosta reconciliation retries a tracking-only return and counts i
   assert.equal(await db.prepare('SELECT count(*) AS n FROM bosta_wallet_cycles WHERE tracking=?').bind(tracking).first('n'),1);
   const cycle=await db.prepare('SELECT net,transfer_ref FROM bosta_wallet_cycles WHERE tracking=?').bind(tracking).first();
   assert.equal(cycle.transfer_ref,'fixture-settlement');assert.equal(cycle.net,-570);
+  assert.equal(await db.prepare("SELECT state FROM rma_cases WHERE id=?").bind(review.request_id).first('state'),'received');
+  assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='v'").first('inventory'),stock+1);
+  assert.equal(await db.prepare("SELECT count(*) AS n FROM rma_ledger WHERE case_id=?").bind(review.request_id).first('n'),0);
+  assert.match(await (await admin('/admin/orders?order='+id)).text(),/1 restocked/);
+  assert.match(await (await admin('/admin/returns?q='+tracking)).text(),/Received · resolution next/);
+  await db.prepare("INSERT INTO ops_projects(id,name,business,state) VALUES('fixture-bosta-stock','Bosta test stock','UNLISTED','Active')").run();
+  await db.prepare("INSERT INTO ops_allocations(source,order_id,line_key,project_id,actor,note) VALUES('website',?,'v','fixture-bosta-stock','test','exact match')").bind(id).run();
+  const finance=await (await admin('/admin/finance?stock=fixture-bosta-stock')).text();
+  assert.match(finance,/Verified Bosta fees<\/dt><dd[^>]*>5\.7 EGP/);
+  assert.match(finance,/Parcel value awaiting receipt reconciliation<\/dt><dd[^>]*>-5\.7 EGP/);
+  await db.batch([
+    db.prepare(`INSERT INTO bosta_wallet_cycles(cycle_id,tracking,deposited,collected,fees,net,transfer_ref)
+      VALUES('fixture-settlement-sale',?,unixepoch(),53900,2052,51848,'fixture-settlement')`).bind(tracking),
+    db.prepare(`INSERT INTO bosta_wallet_statement(transaction_id,occurred_on,category,amount)
+      VALUES('fixture-settlement','2026-12-02','Cash-out',-44278),('fixture-pickup-fee','2026-12-01','Pickup Fees',-7000)`),
+    db.prepare("INSERT INTO bosta_wallet_statement_parcels(transaction_id,tracking,transfer_ref) VALUES('fixture-pickup-fee',?,'fixture-settlement')").bind(tracking),
+  ]);
+  const reconciled=await (await admin('/admin/finance?stock=fixture-bosta-stock')).text();
+  assert.match(reconciled,/Verified Bosta fees<\/dt><dd[^>]*>96\.22 EGP/);
+  assert.match(reconciled,/Cash-outs on Bosta receipts<\/dt><dd[^>]*>442\.78 EGP/);
+  assert.doesNotMatch(reconciled,/Parcel value awaiting receipt reconciliation/);
   assert.match(await (await admin('/admin/orders')).text(),/fixture-settlement/);
 });
 
@@ -1475,11 +1502,18 @@ test('return & exchange page finds the order by phone and order number, approves
  assert.equal((await browser()('/admin/exchanges-action',{id:x.id,op:'send'})).status,401);
  assert.match((await admin('/admin/exchanges-action',{id:x.id,op:'send'})).headers.get('Location'),/error=/);
  assert.equal(providerBookings.length,before+1);
- assert.match(await (await admin('/admin/exchanges')).text(),/approved and sent to Bosta automatically/);
+ const oldLink=await admin('/admin/exchanges?id='+x.id);
+ assert.equal(oldLink.headers.get('Location'),'/admin/returns?exchange='+x.id);
+ assert.match(await (await admin('/admin/returns')).text(),new RegExp('exchange='+x.id));
  const inv=await db.prepare("SELECT inventory FROM variants WHERE id='v'").first('inventory');
- await admin('/admin/exchanges-action',{id:x.id,op:'received',restock:'on'});
+ finishedSwaps.add(x.tracking);
+ const cron=async()=> (await runtime.getWorker()).scheduled({cron:'*/5 * * * *'});
+ await cron();
+ await db.prepare("UPDATE bosta_sync_parcels SET due=0 WHERE tracking=?").bind(x.tracking).run();
+ await cron();
  assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='v'").first('inventory'),inv+1);
- assert.match(await (await admin('/admin/exchanges')).text(),/Old items received/);
+ assert.match(await (await admin('/admin/returns?exchange='+x.id)).text(),/Returned items restocked/);
+ assert.match(await (await admin('/admin/orders?order='+id)).text(),/Exchange · Done/);
  // A return is a Bosta pickup with nothing to collect. Past the 14-day window the customer is told to contact the store.
  const late=await rmaSeed('late-swap@example.invalid',1);
  const lateNumber=await db.prepare('SELECT number FROM orders WHERE id=?').bind(late.id).first('number');

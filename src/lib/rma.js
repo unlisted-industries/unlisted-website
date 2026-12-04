@@ -147,7 +147,7 @@ export async function manageRma(env,actor,form) {
  if(op==='receive') {
   for(const l of c.lines)if(form.get('restock:'+l.line_key)==='on') {
    if(!l.variant_id)throw new StoreError('Map the historical item to a verified inventory variant before restocking.');
-   commands.push(db.prepare(`UPDATE variants SET inventory=inventory+? WHERE id=? AND inventory IS NOT NULL AND ${guard}`).bind(l.quantity,l.variant_id,marker),db.prepare(`UPDATE rma_lines SET restocked=1 WHERE case_id=? AND line_key=? AND ${guard}`).bind(id,l.line_key,marker));
+   commands.push(db.prepare(`UPDATE variants SET inventory=inventory+? WHERE id=? AND inventory IS NOT NULL AND ${guard}`).bind(l.quantity,l.variant_id,marker),db.prepare(`UPDATE rma_lines SET restocked=1 WHERE case_id=? AND line_key=? AND EXISTS(SELECT 1 FROM variants v WHERE v.id=rma_lines.variant_id AND v.inventory IS NOT NULL) AND ${guard}`).bind(id,l.line_key,marker));
   }
   if(reserved)commands.push(db.prepare(`UPDATE rma_replacements SET state='ready' WHERE case_id=? AND ${guard}`).bind(id,marker));
  }
