@@ -1,4 +1,6 @@
 ---
+import ReturnLabel from './ReturnLabel.astro';
+import { printStatus } from '../../lib/order-prints.js';
 import { env } from 'cloudflare:workers';
 import { all } from '../../lib/db.js';
 import { money, displayDate } from '../../lib/content.js';
@@ -10,6 +12,8 @@ const n = (Astro.url.searchParams.get('book_order') || '').replace(/\D/g, '');
 const order = n ? await orderWithSizes(env.DB, { sql: 'o.number=?', values: [Number(n)] }) : null;
 const focus = Astro.url.searchParams.get('exchange');
 const rows = focus ? await all(env.DB.prepare(`SELECT x.*,o.name,o.phone FROM exchanges x JOIN orders o ON o.id=x.order_id WHERE x.id=?`).bind(focus)) : [];
+const printable=rows.filter(r=>r.tracking&&['booked','received'].includes(r.state));
+const labels=await printStatus(env.DB,printable.map(r=>'ex-'+r.id));
 const done = Astro.url.searchParams.get('booked');
 ---
 {focus && <p><a href="/admin/returns">← All requests</a></p>}
@@ -50,6 +54,7 @@ const done = Astro.url.searchParams.get('booked');
         <td>{parseLines(x).map((l) => <div>{l.quantity} × {l.title} {l.size}{l.to_size && <> → <strong>{l.to_size}</strong></>}</div>)}{x.note && <small>{x.note}</small>}</td>
         <td><span class="pill">{x.state === 'received' ? 'Done' : stateLabels[x.state]}</span>{x.tracking && <small>Tracking <strong>{x.tracking}</strong>{x.status && ' · ' + x.status}</small>}{x.restocked ? <small>Returned items restocked</small> : null}{x.detail && <small>{x.detail}</small>}</td>
         <td>
+          {x.tracking&&['booked','received'].includes(x.state)&&<div class="print-actions"><ReturnLabel id={'ex-'+x.id} status={labels['ex-'+x.id]}/></div>}
           {['requested', 'failed', 'review'].includes(x.state) && <form method="post" action="/admin/exchanges-action" class="admin-form">
             <input type="hidden" name="id" value={x.id} /><input type="hidden" name="op" value="send" />
             {x.state === 'review' && <label class="check"><input type="checkbox" name="checked" required /> I checked Bosta: it was not booked</label>}
