@@ -1,6 +1,6 @@
 import { all, initializeTables, makeToken } from './db.js';
 import { StoreError } from './http.js';
-import { bostaLookup, bostaReady } from './bosta-orders.js';
+import { bostaDelivery, bostaLookup, bostaReady } from './bosta-orders.js';
 import { limitRequest } from './auth.js';
 import { ensureReturns } from './returns.js';
 
@@ -31,9 +31,10 @@ const migrated = new WeakSet();
 export async function ensureExchanges(db) {
   await ensureTable(db);
   if (migrated.has(db)) return;
-  // The cash amount currently set on Bosta, so a fee change can be pushed to Bosta.
-  try { await db.prepare('ALTER TABLE exchanges ADD COLUMN bosta_cod INTEGER').run(); }
-  catch (error) { if (!/duplicate column/i.test(String(error?.message))) throw error; }
+  for (const column of ['bosta_cod INTEGER', 'items_edit_until INTEGER NOT NULL DEFAULT 0']) {
+    try { await db.prepare('ALTER TABLE exchanges ADD COLUMN ' + column).run(); }
+    catch (error) { if (!/duplicate column/i.test(String(error?.message))) throw error; }
+  }
   migrated.add(db);
 }
 
@@ -254,6 +255,7 @@ export async function manageExchange(env, form) {
     await pushFee(env, { ...x, fee });
     return;
   }
+  if (op === 'edit-return-items') return editReturnItems(env, x, form);
   if (op === 'tracking') {
     const tracking = String(form.get('tracking') || '').trim();
     if (!/^[\w-]{4,40}$/.test(tracking)) throw new StoreError('Enter the Bosta tracking number.');
@@ -272,23 +274,87 @@ export async function manageExchange(env, form) {
     if (x.state === 'booked' && form.get('checked') !== 'on') throw new StoreError('Cancel it in Bosta first, then tick the box.');
     const back = x.stock_taken ? parseLines(x).filter((l) => l.to_variant_id).map((l) =>
       db.prepare('UPDATE variants SET inventory=inventory+? WHERE id=? AND inventory IS NOT NULL').bind(l.quantity, l.to_variant_id)) : [];
-    await db.batch([db.prepare(`UPDATE exchanges SET state='cancelled', stock_taken=0, updated_at=unixepoch() WHERE id=?`).bind(id), ...back]);
+    const [cancelled] = await db.batch([db.prepare(`UPDATE exchanges SET state='cancelled', stock_taken=0, updated_at=unixepoch()
+      WHERE id=? AND items_edit_until<=unixepoch()`).bind(id), ...back]);
+    if (!cancelled.meta.changes) throw new StoreError('The return is being edited. Refresh and try again.');
     return;
   }
   throw new StoreError('Unknown action.');
 }
 
+async function editReturnItems(env, x, form) {
+  if (x.kind !== 'return' || x.state !== 'booked' || !x.tracking || !bostaReady(env)) {
+    throw new StoreError('Choose an open return with a Bosta tracking number.');
+  }
+  const db = env.DB;
+  const order = await orderWithSizes(db, { sql: 'o.id=?', values: [x.order_id] });
+  if (!order || form.get('previous_lines') !== x.lines) throw new StoreError('Refresh the return before editing its items.');
+  const lines = chosenLines(order, form, 'return');
+  const itemsCount = lines.reduce((count, line) => count + line.quantity, 0);
+  const description = 'Return: ' + lines.map((line) => `${line.quantity}x ${line.title} ${line.size}`.trim()).join('; ');
+  if (description.length > 250) throw new StoreError('The selected item description is too long for Bosta.');
+
+  const lease = await db.prepare(`UPDATE exchanges SET items_edit_until=unixepoch()+90
+    WHERE id=? AND state='booked' AND tracking=? AND lines=? AND items_edit_until<=unixepoch()
+    RETURNING items_edit_until`).bind(x.id, x.tracking, x.lines).first('items_edit_until');
+  if (!lease) throw new StoreError('The return changed or is being edited. Refresh and try again.');
+
+  try {
+    const readPickup = async () => {
+      const delivery = await bostaDelivery(env, x.tracking);
+      if (!delivery || delivery.error) throw new StoreError('Could not verify this pickup on Bosta. Refresh before trying again.');
+      const pickup = JSON.parse(delivery.raw);
+      if (Number(pickup.type?.code ?? pickup.type) !== 25 || (x.provider_id && pickup._id && x.provider_id !== String(pickup._id))) {
+        throw new StoreError('The tracking number does not match this Bosta return.');
+      }
+      return pickup;
+    };
+    const matches = (pickup) => {
+      const details = pickup.returnSpecs?.packageDetails;
+      return Number(details?.itemsCount) === itemsCount && details?.description === description;
+    };
+
+    let pickup = await readPickup();
+    if (!matches(pickup)) {
+      if (![10, 11, 20].includes(Number(pickup.state?.code))) {
+        throw new StoreError('Bosta has moved past the editable pickup stage.');
+      }
+      const { ok, why } = await updateBostaDelivery(env, x, {
+        returnSpecs: { ...(pickup.returnSpecs || {}), packageDetails: { ...pickup.returnSpecs?.packageDetails, itemsCount, description } },
+        notes: `UNLISTED order #${order.number} return: collect ${description.slice(8)}`,
+      });
+      if (!ok) throw new StoreError('Bosta did not confirm the item edit: ' + why);
+      pickup = await readPickup();
+      if (!matches(pickup)) throw new StoreError('Bosta did not show the updated items. Check the pickup details before saving again.');
+    }
+    const result = await db.prepare(`UPDATE exchanges SET lines=?, updated_at=unixepoch()
+      WHERE id=? AND state='booked' AND tracking=? AND items_edit_until=?`)
+      .bind(JSON.stringify(lines), x.id, x.tracking, lease).run();
+    if (!result.meta.changes) throw new StoreError('The pickup changed while saving. Check both records before trying again.');
+  } finally {
+    await db.prepare('UPDATE exchanges SET items_edit_until=0 WHERE id=? AND items_edit_until=?').bind(x.id, lease).run();
+  }
+}
+
 // Changes the cash the courier collects on a booked exchange.
 async function pushFee(env, x) {
   if (!bostaReady(env) || !x.provider_id || x.bosta_cod === x.fee) return;
+  const { ok, why } = await updateBostaDelivery(env, x, { cod: x.fee / 100 });
+  await env.DB.prepare('UPDATE exchanges SET bosta_cod=?, detail=?, updated_at=unixepoch() WHERE id=?')
+    .bind(ok ? x.fee : x.bosta_cod, ok ? '' : 'Fee not changed on Bosta: ' + why, x.id).run();
+  if (!ok) throw new StoreError('Bosta did not change the amount: ' + why);
+}
+
+async function updateBostaDelivery(env, x, payload) {
   let ok = false, why = '';
   // Bosta's update route: try the tracking-number route first, then the delivery ID route.
-  const paths = ['deliveries/business/' + encodeURIComponent(x.tracking), 'deliveries/' + encodeURIComponent(x.provider_id)];
+  const paths = ['deliveries/business/' + encodeURIComponent(x.tracking)];
+  if (x.provider_id) paths.push('deliveries/' + encodeURIComponent(x.provider_id));
   try {
     for (const path of paths) {
       const r = await fetch('https://app.bosta.co/api/v2/' + path, {
         method: 'PUT', headers: { Authorization: env.BOSTA_API_KEY, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cod: x.fee / 100 }), signal: AbortSignal.timeout(15000),
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(15000),
       });
       const data = await r.json().catch(() => ({}));
       ok = r.ok && data.success !== false;
@@ -296,9 +362,7 @@ async function pushFee(env, x) {
       if (ok || (r.status !== 404 && r.status !== 405)) break;
     }
   } catch { why = 'No answer from Bosta'; }
-  await env.DB.prepare('UPDATE exchanges SET bosta_cod=?, detail=?, updated_at=unixepoch() WHERE id=?')
-    .bind(ok ? x.fee : x.bosta_cod, ok ? '' : 'Fee not changed on Bosta: ' + why, x.id).run();
-  if (!ok) throw new StoreError('Bosta did not change the amount: ' + why);
+  return { ok, why };
 }
 
 // Shipment status is reconciled by the shared Bosta sync.
@@ -308,7 +372,7 @@ export async function runExchanges(env) {
   for (const { id } of await all(env.DB.prepare(`SELECT id FROM exchanges WHERE state='queued' ORDER BY created_at LIMIT 5`))) {
     try { await bookExchange(env, id); } catch { /* State and reason are saved on the row. */ }
   }
-  for (const x of await all(env.DB.prepare(`SELECT * FROM exchanges WHERE state='booked' AND bosta_cod IS NOT NULL AND bosta_cod<>fee AND detail NOT LIKE 'Fee not changed%' LIMIT 5`))) {
+  for (const x of await all(env.DB.prepare(`SELECT * FROM exchanges WHERE state='booked' AND kind='exchange' AND bosta_cod IS NOT NULL AND bosta_cod<>fee AND detail NOT LIKE 'Fee not changed%' LIMIT 5`))) {
     try { await pushFee(env, x); } catch { /* Reason saved on the row. */ }
   }
 }
@@ -318,10 +382,15 @@ export async function receiveExchange(db,x,restock) {
   const missing=restock && (!lines.length || await db.prepare(`SELECT count(*) AS n FROM json_each(?)
     LEFT JOIN variants v ON v.id=json_extract(value,'$.variant_id') WHERE v.inventory IS NULL`).bind(x.lines).first('n'));
   if(missing) throw new StoreError('Match each returned item to a tracked inventory size before restocking.');
-  const guard="EXISTS(SELECT 1 FROM exchanges WHERE id=? AND state='booked' AND tracking=?)";
+  const guard="EXISTS(SELECT 1 FROM exchanges WHERE id=? AND state='booked' AND tracking=? AND lines=? AND items_edit_until<=unixepoch())";
   const commands=restock?lines.map(l=>db.prepare(`UPDATE variants SET inventory=inventory+? WHERE id=? AND ${guard}`)
-    .bind(l.quantity,l.variant_id,x.id,x.tracking)):[];
-  commands.push(db.prepare(`UPDATE exchanges SET state='received',restocked=?,updated_at=unixepoch() WHERE id=? AND state='booked' AND tracking=?`)
-    .bind(Number(restock),x.id,x.tracking));
-  await db.batch(commands);
+    .bind(l.quantity,l.variant_id,x.id,x.tracking,x.lines)):[];
+  commands.push(db.prepare(`UPDATE exchanges SET state='received',restocked=?,updated_at=unixepoch()
+    WHERE id=? AND state='booked' AND tracking=? AND lines=? AND items_edit_until<=unixepoch()`)
+    .bind(Number(restock),x.id,x.tracking,x.lines));
+  const results = await db.batch(commands);
+  if (!results.at(-1).meta.changes) {
+    const current = await db.prepare('SELECT state FROM exchanges WHERE id=?').bind(x.id).first('state');
+    if (current !== 'received') throw new StoreError('The return changed before receipt could be recorded.');
+  }
 }
