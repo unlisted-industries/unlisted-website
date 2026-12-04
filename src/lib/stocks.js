@@ -98,7 +98,7 @@ export async function stockList(db) {
     }, { value: 0, quantity: 0, orders: new Set() });
     const ads = set.ads ?? 0;
     const metrics = pieces && price ? stockMetrics({ quantity: pieces, total_cost: cost, price, fees: 0, ads, pr_units: Math.min(pieces, pr.units ?? 0), pr_cost: pr.cost ?? 0 }) : null;
-    const bosta=courier.get(project.id)||{collected:0,fees:0,net:0,transferred:0,traces:new Set()};
+    const bosta=courier.get(project.id)||{collected:0,fees:0,pickupFees:0,net:0,transferred:0,awaiting:0,receiptPending:0,traces:new Set()};
     const confirmedCost=lines.filter(c=>['paid','unpaid'].includes(c.state)).reduce((n,c)=>n+c.amount,0);
     return {
       bosta, confirmedCost,
