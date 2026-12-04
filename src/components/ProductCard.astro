@@ -10,17 +10,18 @@ const catalogImages = {
   'shop/unlisted-cozy-straight-grey-1.png': '/theme/catalog/straight-leg-grey-cutout.png',
 };
 const imageSource = catalogImages[image?.key] ?? mediaUrl(image?.key);
-const price = product.variants.length ? Math.min(...product.variants.map((variant) => variant.price)) : null;
-const current = price === null ? null : offerPrice(product.handle,price,offerNow);
+const variant = product.variants.reduce((lowest, item) => !lowest || item.price < lowest.price ? item : lowest, null);
+const original = variant ? Math.max(variant.price, variant.compare_at ?? 0) : null;
+const current = variant ? offerPrice(product.handle, variant.price, offerNow) : null;
 ---
 <a class="drop-card" href={url} data-category={product.category}>
   <div class="drop-card-image">
     {image && <img src={imageSource} alt={product.title} loading={eager ? 'eager' : 'lazy'} width="900" height="900" />}
-    {current < price && <OfferPrice original={price} {current} />}
+    {current < original && <OfferPrice {original} {current} />}
   </div>
   {Boolean(product.preorder) && <span class="drop-badge">PRE-ORDER</span>}
   <h2>{product.title}</h2>
-  {price !== null && <span class="drop-price">{current < price
-    ? <><del class="unl-price-was">{money(price, true)}</del><strong class="unl-price-now">{money(current, true)}</strong></>
+  {variant && <span class="drop-price">{current < original
+    ? <><del class="unl-price-was">{money(original, true)}</del><strong class="unl-price-now">{money(current, true)}</strong></>
     : money(current, true)}</span>}
 </a>
