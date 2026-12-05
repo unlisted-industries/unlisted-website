@@ -40,7 +40,7 @@ function randomCode() {
 export async function createPrCodes(db, form) {
   await ensurePrCodes(db);
   const campaign = textValue(form, 'campaign', 80);
-  const creators = textValue(form, 'creators', 4000, false).split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+  const creators = textValue(form, 'creators', 4000, false).split(/\n+/).map((s) => s.trim()).filter(Boolean);
   if (creators.some((name) => name.length > 100)) throw new StoreError('Keep each creator name under 100 characters.');
   const count = creators.length || quantityValue(form.get('count') || '1', 1, 50);
   if (count > 50) throw new StoreError('Create at most 50 codes at a time.');
