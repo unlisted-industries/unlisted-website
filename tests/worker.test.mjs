@@ -11,7 +11,7 @@ const origin = 'https://unlisted.test';
 const secret = 'local-test-hmac';
 const owner = 'owner@example.invalid';
 const ownerPassword = 'fixture-owner-password-one';
-const runtimeSchemas = new Set(['0017_preorder_deposits.sql','0015_cozy_offers.sql','0014_returns_workspace.sql','0006_owner_passwords.sql', '0007_order_returns.sql', '0008_shopify_import.sql', '0009_paymob_sandbox.sql', '0010_live_visitors.sql', '0013_independent_workspace.sql']);
+const runtimeSchemas = new Set(['0019_pr_codes.sql','0017_preorder_deposits.sql','0015_cozy_offers.sql','0014_returns_workspace.sql','0006_owner_passwords.sql', '0007_order_returns.sql', '0008_shopify_import.sql', '0009_paymob_sandbox.sql', '0010_live_visitors.sql', '0013_independent_workspace.sql']);
 const mail = [];
 const intents = [];
 const telegram = [];
@@ -1620,4 +1620,64 @@ test('new cash-on-delivery orders are booked on Bosta automatically, once',async
  } finally {
   await db.prepare("UPDATE bosta_auto_settings SET value=0 WHERE key='enabled'").run();
  }
+});
+
+test('a PR code makes one order free with free delivery, once, within its piece limit', async () => {
+  await db.batch([
+    db.prepare("INSERT INTO products (id, handle, title, status) VALUES ('pr-p', 'pr-sweats', 'PR sweats', 'active')"),
+    db.prepare("INSERT INTO variants (id, product_id, title, price, inventory) VALUES ('pr-v', 'pr-p', 'S/M', 79900, 5)"),
+  ]);
+  const created = await admin('/admin/stock-action', { op: 'pr_codes', campaign: 'Hijabi girls', creators: '@first\n@second', max_items: '1', valid_days: '14' });
+  const codes = decodeURIComponent(/new_codes=([^&#]+)/.exec(created.headers.get('Location'))[1]).split(',');
+  assert.equal(codes.length, 2);
+  for (const code of codes) assert.match(code, /^PR-[A-HJ-NP-Z2-9]{6}$/);
+  const [code] = codes;
+  assert.equal((await browser()('/admin/stock-action', { op: 'pr_codes', campaign: 'x' })).status, 401);
+
+  const input = (discount, method = 'card') => ({ name: 'Creator One', email: 'creator@example.invalid', phone: '01007029935',
+    address: '50 Tersa', city: 'Alharam', governorate: 'cairo', discount, payment_method: method });
+  const fields = (html) => Object.fromEntries(['cart_version', 'checkout_key', 'quoted_total']
+    .map((name) => [name, new RegExp('name="' + name + '" value="([^"]*)"').exec(html)?.[1]]));
+
+  const greedy = browser();
+  await greedy('/');
+  await greedy('/api/cart', { variant: 'pr-v', quantity: 2, action: 'add' });
+  assert.match(await (await greedy('/checkout', input(code))).text(), /covers 1 piece/);
+
+  const creator = browser();
+  await creator('/');
+  await creator('/api/cart', { variant: 'pr-v', quantity: 1, action: 'add' });
+  const review = await (await creator('/checkout', input(code))).text();
+  assert.match(review, /Gift order · free delivery · nothing to pay/);
+  assert.match(review, /PLACE ORDER/);
+  const quoted = fields(review);
+  assert.equal(quoted.quoted_total, '0');
+  const placed = await creator('/api/checkout', { ...input(code), ...quoted });
+  const orderId = placed.headers.get('Location').split('/').at(-1);
+  const order = await db.prepare('SELECT * FROM orders WHERE id=?').bind(orderId).first();
+  assert.equal(order.total, 0);
+  assert.equal(order.shipping, 0);
+  assert.equal(order.discount, 79900);
+  assert.equal(order.payment_method, 'cod');
+  assert.equal(order.shipping_label, 'Cairo');
+  assert.equal(await db.prepare('SELECT method FROM order_payment_choices WHERE order_id=?').bind(orderId).first('method'), 'cod');
+  assert.equal(await db.prepare('SELECT uses FROM discounts WHERE code=?').bind(code).first('uses'), 1);
+  assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='pr-v'").first('inventory'), 4);
+
+  const again = browser();
+  await again('/');
+  await again('/api/cart', { variant: 'pr-v', quantity: 1, action: 'add' });
+  assert.match(await (await again('/checkout', input(code))).text(), /unavailable for your order/);
+
+  // The database refuses a free delivery for an ordinary code even if the app were bypassed.
+  await assert.rejects(db.prepare(`INSERT INTO orders (id, checkout_key, request_digest, cart_id, cart_version, email, name, phone,
+      address, city, shipping_code, shipping_label, currency, subtotal, shipping, discount, discount_code, total, payment_method, payment_status)
+      VALUES ('x', 'x', 'x', 'x', 1, 'a@b.c', 'n', '0100', 'a', 'c', 'cairo', 'Cairo', 'EGP', 0, 0, 0, NULL, 0, 'cod', 'unpaid')`).run(), /shipping changed/);
+
+  const page = await (await admin('/admin/marketing')).text();
+  assert.match(page, new RegExp(code + '[\\s\\S]*?Ordered[\\s\\S]*?Creator One · 01007029935'));
+  assert.match(page, /@second/);
+  const off = await admin('/admin/stock-action', { op: 'pr_code_active', code: codes[1], active: '0' });
+  assert.match(off.headers.get('Location'), /saved=1/);
+  assert.equal(await db.prepare('SELECT active FROM discounts WHERE code=?').bind(codes[1]).first('active'), 0);
 });

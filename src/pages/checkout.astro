@@ -61,13 +61,13 @@ const addressFields = (value) => ({ street: value.street ?? '', building: value.
           {review.discount > 0 && <div><dt>Discount ({input.coupon})</dt><dd>−{money(review.discount)}</dd></div>}
           <div><dt><strong>Total</strong></dt><dd><strong>{money(review.total)}</strong></dd></div>
         </dl>
-        <p>{input.method === 'cod' ? 'Cash on Delivery' : input.method === 'wallet' ? 'Wallet · secure Paymob checkout' : 'Card · secure Paymob checkout'}</p>
+        <p>{review.gift ? 'Gift order · free delivery · nothing to pay' : input.method === 'cod' ? 'Cash on Delivery' : input.method === 'wallet' ? 'Wallet · secure Paymob checkout' : 'Card · secure Paymob checkout'}</p>
         <form method="post" action="/api/checkout">
           {Object.entries({ name: input.name, email: input.email, phone: input.phone, address: input.address,
             city: input.city, governorate: input.governorate, discount: input.coupon, payment_method: input.method,
             checkout_key: makeToken(), cart_version: review.version, quoted_total: review.total }).map(([key, value]) =>
               <input type="hidden" name={key} value={value} />)}
-          <button class="btn" type="submit">{input.method === 'cod' ? 'PLACE ORDER' : 'CONTINUE TO SECURE PAYMENT'}</button>
+          <button class="btn" type="submit">{review.gift || input.method === 'cod' ? 'PLACE ORDER' : 'CONTINUE TO SECURE PAYMENT'}</button>
         </form>
         <p><a href="/cart">Edit cart</a></p>
         <form method="post" action="/checkout" class="form">

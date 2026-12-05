@@ -10,6 +10,8 @@ import { emailReady } from '../../lib/auth.js';
 import ReportingPeriod from './ReportingPeriod.astro';
 import { all } from '../../lib/db.js';
 import { prList, stockList } from '../../lib/stocks.js';
+import { prCodeList } from '../../lib/pr-codes.js';
+import { orderNo } from '../../lib/order-number.js';
 const { section, title } = Astro.props;
 const finance = section === 'finance';
 const range = reportingRange(Astro.url);
@@ -28,6 +30,10 @@ const prRows = marketing ? await prList(env.DB) : [];
 const prStocks = marketing ? await stockList(env.DB) : [];
 const prVariants = marketing ? await all(env.DB.prepare(`SELECT v.id, p.title || ' · ' || v.title AS label FROM variants v JOIN products p ON p.id=v.product_id WHERE v.active=1 AND p.status='active' ORDER BY p.title, v.position`)) : [];
 const today = new Date(Date.now() + 7200000).toISOString().slice(0, 10);
+const prCodes = marketing ? await prCodeList(env.DB) : [];
+const newCodes = new Set((Astro.url.searchParams.get('new_codes') ?? '').split(',').filter((c) => /^PR-[A-Z0-9]{6}$/.test(c)));
+const campaigns = [...new Set(prCodes.map((c) => c.campaign))];
+const codeState = (c) => c.order_id ? 'Ordered' : !c.active ? 'Off' : c.ends_at && c.ends_at * 1000 < Date.now() ? 'Expired' : 'Unused';
 const compare = (key) => metrics?.previous ? { current: metrics[key], previous: metrics.previous[key] } : null;
 ---
 <div class="admin-heading">
@@ -69,7 +75,32 @@ const compare = (key) => metrics?.previous ? { current: metrics[key], previous: 
       <tbody>{prRows.map((r) => <tr><td>{r.gifted_on}</td><td>{r.creator}{r.note && <><br /><small class="muted">{r.note}</small></>}</td><td>{r.quantity} × {r.product_title}</td><td>{r.stock ?? '—'}</td><td>{r.paid ? money(r.amount, true) : 'Free'}</td></tr>)}</tbody>
     </table></div>}
   </section>
+  <section class="panel" id="pr-codes"><h2>PR order codes</h2>
+    <p class="muted">Each code works once. It makes the whole order free, delivery included, up to the pieces you allow. The creator orders on the website herself, so her name, phone and address arrive with the order, and it goes to Bosta with nothing to collect.</p>
+    {newCodes.size > 0 && <p class="store-notice" role="status">Created {newCodes.size} {newCodes.size === 1 ? 'code' : 'codes'}: <strong>{[...newCodes].join(', ')}</strong></p>}
+    <form method="post" action="/admin/stock-action" class="pr-form">
+      <input type="hidden" name="op" value="pr_codes" />
+      <label>Campaign <input name="campaign" maxlength="80" required placeholder="Hijabi girls · December" list="pr-campaigns" /></label>
+      <datalist id="pr-campaigns">{campaigns.map((name) => <option value={name} />)}</datalist>
+      <label>Number of codes <input name="count" type="number" min="1" max="50" value="1" /></label>
+      <label>Pieces per order <input name="max_items" type="number" min="1" max="25" value="1" required /></label>
+      <label>Valid for (days) <input name="valid_days" type="number" min="0" max="365" value="14" /><small class="muted">0 = no end date</small></label>
+      <label class="pr-note">Creators, one per line (optional: one code each) <textarea name="creators" rows="3" maxlength="4000" placeholder={'@karmazeinnn_\n@maryammhabebb'}></textarea></label>
+      <button class="button primary">Create codes</button>
+    </form>
+    {prCodes.length > 0 && <div class="table-wrap"><table>
+      <thead><tr><th>Code</th><th>Campaign / creator</th><th>Status</th><th>Order</th><th></th></tr></thead>
+      <tbody>{prCodes.map((c) => <tr>
+        <td><strong>{c.code}</strong><br /><small class="muted">{c.max_items} {c.max_items === 1 ? 'piece' : 'pieces'}{c.ends_at ? ' · until ' + new Date(c.ends_at * 1000 + 7200000).toISOString().slice(0, 10) : ''}</small></td>
+        <td>{c.campaign}{c.creator && <><br /><small>{c.creator}</small></>}</td>
+        <td><span class="pill">{codeState(c)}</span></td>
+        <td>{c.order_id ? <><a href={'/admin/orders?order=' + c.order_id}>{orderNo(c)}</a> · {c.status}<br /><small>{c.name} · {c.phone}<br />{c.address}, {c.city}, {c.shipping_label}<br />{c.items}</small></> : <span class="muted">—</span>}</td>
+        <td>{!c.order_id && <form method="post" action="/admin/stock-action"><input type="hidden" name="op" value="pr_code_active" /><input type="hidden" name="code" value={c.code} /><input type="hidden" name="active" value={c.active ? '0' : '1'} /><button class="button">{c.active ? 'Turn off' : 'Turn on'}</button></form>}</td>
+      </tr>)}</tbody>
+    </table></div>}
+  </section>
   <style>
+    .pr-form textarea { padding: 8px; border: 1px solid #dfe3df; border-radius: 8px; font: inherit; }
     .pr-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: end; margin-bottom: 16px; }
     .pr-form label { display: grid; gap: 4px; font-size: 12px; }
     .pr-form input, .pr-form select { padding: 8px; border: 1px solid #dfe3df; border-radius: 8px; font: inherit; }

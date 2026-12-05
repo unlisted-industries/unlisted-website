@@ -5,6 +5,7 @@ import { currentUser, sendEmail } from './auth.js';
 import { emailValue, StoreError, textValue } from './http.js';
 import { money } from './content.js';
 import { ensureOffers } from './offer-schema.js';
+import { prCode } from './pr-codes.js';
 
 export const holdSeconds = 30 * 60;
 export const acceptedOrder = "(status <> 'cancelled' AND (payment_method = 'cod' OR payment_status IN ('paid','refunded')))";
@@ -72,10 +73,19 @@ export async function quote(db, id, governorate, code, requireInventory = true) 
     AND (starts_at IS NULL OR starts_at <= unixepoch()) AND (ends_at IS NULL OR ends_at > unixepoch())`)
     .bind(code, cart.subtotal).first() : null;
   if (code && !coupon) throw new StoreError('This discount code is unavailable for your order.');
+  // A PR code covers the pieces and the delivery, up to its piece limit.
+  const pr = coupon ? await prCode(db, coupon.code) : null;
+  if (pr) {
+    const pieces = cart.items.reduce((n, item) => n + item.quantity, 0);
+    if (pieces > pr.max_items) {
+      throw new StoreError('This gift code covers ' + pr.max_items + (pr.max_items === 1 ? ' piece' : ' pieces') + '. Remove the extra items to continue.');
+    }
+  }
+  const delivery = pr ? { ...rate, amount: 0 } : rate;
   const discount = coupon
     ? Math.min(cart.subtotal, coupon.kind === 'percent' ? Math.floor(cart.subtotal * coupon.value / 100) : coupon.value)
     : 0;
-  return { ...cart, rate, discount, total: cart.subtotal + rate.amount - discount };
+  return { ...cart, rate: delivery, discount, gift: Boolean(pr), total: cart.subtotal + delivery.amount - discount };
 }
 
 export async function placeOrder(db, { id, key, input, expected, user, visitor }) {
@@ -105,7 +115,8 @@ export async function placeOrder(db, { id, key, input, expected, user, visitor }
   }
   const orderId = makeToken(16);
   if (!['cod','card','wallet'].includes(input.method)) throw new StoreError('Select an available payment method.');
-  const card = input.method !== 'cod';
+  // A free PR order has nothing to pay, so it is booked as cash on delivery with nothing to collect.
+  const card = !totals.gift && input.method !== 'cod';
   if (card && totals.total === 0) throw new StoreError('Choose cash on delivery for a zero-total order.');
   try {
     await statements(db, [
@@ -123,7 +134,7 @@ export async function placeOrder(db, { id, key, input, expected, user, visitor }
       orderId, item.id, item.title, item.variant_title, item.sku, item.quantity, item.price]),
       ['INSERT INTO order_cozy_sets(order_id,hoodie_id,sweats_id,quantity) SELECT ?,hoodie_id,sweats_id,quantity FROM cart_cozy_sets WHERE cart_id=?',orderId,id],
       ['DELETE FROM cart_cozy_sets WHERE cart_id=?',id],
-      ['INSERT INTO order_payment_choices (order_id, method) VALUES (?, ?)', orderId, input.method],
+      ['INSERT INTO order_payment_choices (order_id, method) VALUES (?, ?)', orderId, card ? input.method : 'cod'],
       ['INSERT INTO order_notifications (order_id) VALUES (?)', orderId],
       ['DELETE FROM checkout_drafts WHERE cart_id = ?', id],
       ['DELETE FROM cart_items WHERE cart_id = ?', id],
