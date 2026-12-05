@@ -1627,7 +1627,7 @@ test('a PR code makes one order free with free delivery, once, within its piece 
     db.prepare("INSERT INTO products (id, handle, title, status) VALUES ('pr-p', 'pr-sweats', 'PR sweats', 'active')"),
     db.prepare("INSERT INTO variants (id, product_id, title, price, inventory) VALUES ('pr-v', 'pr-p', 'S/M', 79900, 5)"),
   ]);
-  const created = await admin('/admin/stock-action', { op: 'pr_codes', campaign: 'Hijabi girls', creators: '@first\n@second', max_items: '1', valid_days: '14' });
+  const created = await admin('/admin/stock-action', { op: 'pr_codes', campaign: 'Hijabi girls', creators: '@first, Giza\n@second', max_items: '1', valid_days: '14' });
   const codes = decodeURIComponent(/new_codes=([^&#]+)/.exec(created.headers.get('Location'))[1]).split(',');
   assert.equal(codes.length, 2);
   for (const code of codes) assert.match(code, /^PR-[A-HJ-NP-Z2-9]{6}$/);
