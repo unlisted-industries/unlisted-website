@@ -39,7 +39,7 @@ const chart = straightLegSweats ? '/theme/catalog/straight-leg-size-chart.webp' 
         {gallery.map((image, index) => <div class="unl-product-image">
           <img src={mediaUrl(image.key)} alt={image.alt} width="1000" height="1333" loading={index ? 'lazy' : 'eager'} />
           {index === 0 && variant && <OfferPrice {original} {current} />}
-          {foldOverSweats && image === frontPhoto && <span class="unl-model-info">MODEL: 165 CM · 60 KG</span>}
+          {foldOverSweats && image === frontPhoto && <span class="unl-model-info">MODEL: 165 CM · 60 KG · WEARS M</span>}
           {showCozyFit && index === 1 && <span class="unl-model-info">MODEL: 172 CM · 67 KG · WEARS S/M</span>}
         </div>)}
       </div>
