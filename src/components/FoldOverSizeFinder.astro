@@ -1,64 +1,51 @@
----
-const chart = [
-  { size: 'S', waist: 34, hips: 47, thigh: 30, length: 105 },
-  { size: 'M', waist: 38, hips: 47, thigh: 32, length: 107 },
-  { size: 'L', waist: 39, hips: 48, thigh: 33, length: 108 },
-];
----
 <details class="fold-finder">
   <summary>Calculate my size</summary>
-  <form data-fold-finder data-chart={JSON.stringify(chart)}>
-    <p>Lay a similar pair you like flat, with the waistband folded and relaxed. Measure straight across in cm.</p>
+  <form data-fold-estimate>
+    <p>Enter your height and weight for an estimated size.</p>
     <div class="measurements">
-      <label>Waist width<input name="waist" type="number" min="0.1" step="0.1" required inputmode="decimal" /><small>Across the waistband</small></label>
-      <label>Hip width<input name="hips" type="number" min="0.1" step="0.1" required inputmode="decimal" /><small>Across the widest part</small></label>
-      <label>Thigh width (optional)<input name="thigh" type="number" min="0.1" step="0.1" inputmode="decimal" /><small>Across one leg at the crotch</small></label>
+      <label>Height (cm)<input data-height type="number" min="1" step="any" required inputmode="decimal" /></label>
+      <label>Weight (kg)<input data-weight type="number" min="1" step="any" required inputmode="decimal" /></label>
     </div>
-    <button type="submit" class="btn">Compare my measurements</button>
+    <button type="submit" class="btn" disabled>Estimate my size</button>
     <output aria-live="polite"></output>
+    <noscript>Open the size chart below to compare sizes.</noscript>
   </form>
-  <table>
-    <caption>Garment measurements in cm</caption>
-    <thead><tr><th>Size</th><th>Waist</th><th>Hips</th><th>Thigh</th><th>Length*</th></tr></thead>
-    <tbody>{chart.map(row => <tr><th scope="row">{row.size}</th><td>{row.waist}</td><td>{row.hips}</td><td>{row.thigh}</td><td>{row.length}</td></tr>)}</tbody>
-  </table>
-  <p class="length-note">*From the top of the folded waistband to the hem along the outside leg.</p>
 </details>
 
 <script>
-  type Width = 'waist' | 'hips' | 'thigh';
-  type Size = Record<Width, number> & { size: string; length: number };
-  for (const form of document.querySelectorAll<HTMLFormElement>('[data-fold-finder]')) {
-    const chart: Size[] = JSON.parse(form.dataset.chart!);
+  // Preliminary ranges from Egyptian wide-leg guides (Wide Pants EG and BISCUT).
+  // Overlap around cutoffs until UNLISTED has try-on data for this specific cut.
+  // Side lengths are from UNLISTED's Fold-over chart, measured with the waist folded.
+  const sizes = [
+    { label: 'S', minKg: 50, maxKg: 56, minCm: 150, maxCm: 170, length: 105 },
+    { label: 'M', minKg: 54, maxKg: 66, minCm: 155, maxCm: 175, length: 107 },
+    { label: 'L', minKg: 64, maxKg: 75, minCm: 160, maxCm: 180, length: 108 },
+  ];
+
+  function estimate(height: number, weight: number) {
+    const candidates = sizes.filter(size => weight >= size.minKg && weight <= size.maxKg);
+    if (!candidates.length || height < sizes[0].minCm || height > sizes[sizes.length - 1].maxCm) {
+      return 'Your measurements are outside our estimate range. The size chart below gives the measurements of each pair.';
+    }
+    const lengths = candidates.map(size => size.label + ' · ' + size.length + ' cm').join(', ');
+    const label = candidates.map(size => size.label).join(' or ');
+    let advice = '';
+    if (candidates.every(size => height < size.minCm)) advice = ' The leg may fall long at your height.';
+    else if (candidates.every(size => height > size.maxCm)) advice = ' The leg may sit higher at your height.';
+    else if (candidates.length > 1) advice = ' Choose the larger size for more room.';
+    return 'Estimated size: ' + label + '.' + advice + ' Folded-waist side length: ' + lengths + '.';
+  }
+
+  for (const form of document.querySelectorAll<HTMLFormElement>('[data-fold-estimate]')) {
+    const height = form.querySelector<HTMLInputElement>('[data-height]')!;
+    const weight = form.querySelector<HTMLInputElement>('[data-weight]')!;
     const output = form.querySelector('output')!;
     form.addEventListener('input', () => { output.value = ''; });
     form.addEventListener('submit', event => {
       event.preventDefault();
-      const data = new FormData(form);
-      const widths: Width[] = ['waist', 'hips'];
-      if (data.get('thigh')) widths.push('thigh');
-      let matches = chart;
-      for (const key of widths) {
-        const measured = Number(data.get(key));
-        const values = chart.map(row => row[key]);
-        if (measured < Math.min(...values) || measured > Math.max(...values)) {
-          output.value = 'Your ' + key + ' width falls outside the chart. Check that you measured flat in cm. Compare the table before choosing a size.';
-          return;
-        }
-        // Compare in millimetres so a halfway input keeps both neighbouring sizes.
-        const distance = (row: Size) => Math.abs(Math.round(measured * 10) - row[key] * 10);
-        const nearest = Math.min(...chart.map(distance));
-        matches = matches.filter(row => distance(row) === nearest);
-      }
-      if (matches.length === 1) {
-        const row = matches[0];
-        output.value = 'Closest garment measurements: ' + row.size + '. Waist ' + row.waist + ' cm across, hips ' + row.hips + ' cm across. Side length ' + row.length + ' cm.';
-      } else if (matches.length > 1) {
-        output.value = 'Between ' + matches.map(row => row.size).join(' and ') + '. Compare thigh width and side length in the table.';
-      } else {
-        output.value = 'Your measurements point to different sizes. Compare the widths and lengths below before choosing.';
-      }
+      output.value = estimate(height.valueAsNumber, weight.valueAsNumber);
     });
+    form.querySelector('button')!.disabled = false;
   }
 </script>
 
@@ -66,16 +53,11 @@ const chart = [
   .fold-finder { margin: 0 0 18px; border: 1px solid #c0c8d2; border-radius: 4px; background: #f6f7f9; color: #0b1830; }
   summary { padding: 14px 16px; font-weight: 700; cursor: pointer; }
   summary:focus-visible { outline: 2px solid currentColor; }
-  form { display: grid; gap: 12px; padding: 0 16px; }
+  form { display: grid; gap: 12px; padding: 0 16px 16px; }
   p { margin: 0; font-size: 14px; line-height: 1.5; }
   .measurements { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 12px; }
-  label { display: grid; grid-template-rows: auto 44px auto; align-content: start; gap: 5px; font-size: 13px; font-weight: 600; }
-  small, .length-note { font-size: 12px; color: #49586c; font-weight: 400; }
+  label { display: grid; grid-template-rows: auto 44px; align-content: start; gap: 5px; font-size: 13px; font-weight: 600; }
   input { width: 100%; min-width: 0; box-sizing: border-box; padding: 8px; border: 1px solid #9da8b7; background: white; color: inherit; font-size: 16px; }
   output { display: block; padding: 12px; border-left: 3px solid #14294c; background: white; font-size: 14px; line-height: 1.5; }
   output:empty { display: none; }
-  table { margin: 16px; width: calc(100% - 32px); border-collapse: collapse; font-size: 13px; }
-  caption { text-align: left; font-weight: 600; padding-bottom: 6px; }
-  th, td { text-align: center; border-bottom: 1px solid #d4dae2; padding: 5px 2px; }
-  .length-note { margin: 0 16px 16px; }
 </style>
