@@ -65,20 +65,21 @@ export async function createPrCodes(db, form) {
 export async function setPrCodeActive(db, form) {
   await ensurePrCodes(db);
   const code = textValue(form, 'code', 32).toUpperCase();
-  if (!await prCode(db, code)) throw new StoreError('That PR code was not found.');
+  const row = await prCode(db, code);
+  if (!row) throw new StoreError('That PR code was not found.');
+  if (row.used_at && form.get('active') === '1') throw new StoreError('This PR code was already used once and cannot be turned on again.');
   await db.prepare('UPDATE discounts SET active = ? WHERE code = ?').bind(form.get('active') === '1' ? 1 : 0, code).run();
 }
 
 // Codes with the order each one paid for, newest campaigns first.
 export async function prCodeList(db) {
   await ensurePrCodes(db);
-  return all(db.prepare(`SELECT c.code, c.campaign, c.creator, c.max_items, c.created_at,
+  return all(db.prepare(`SELECT c.code, c.campaign, c.creator, c.max_items, c.created_at, c.used_at,
       d.active, d.uses, d.ends_at,
       o.id AS order_id, o.id, o.number, o.name, o.phone, o.address, o.city, o.shipping_label, o.status, o.created_at AS ordered_at,
       (SELECT group_concat(i.quantity || ' × ' || i.product_title || ' · ' || i.variant_title, ', ')
         FROM order_items i WHERE i.order_id = o.id) AS items
     FROM pr_codes c JOIN discounts d ON d.code = c.code
-    LEFT JOIN orders o ON o.id = (SELECT id FROM orders WHERE discount_code = c.code AND status <> 'cancelled'
-      ORDER BY created_at DESC LIMIT 1)
+    LEFT JOIN orders o ON o.id = (SELECT id FROM orders WHERE discount_code = c.code ORDER BY created_at LIMIT 1)
     ORDER BY c.created_at DESC, c.campaign, c.code LIMIT 500`));
 }

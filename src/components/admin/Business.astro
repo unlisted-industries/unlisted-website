@@ -33,7 +33,7 @@ const today = new Date(Date.now() + 7200000).toISOString().slice(0, 10);
 const prCodes = marketing ? await prCodeList(env.DB) : [];
 const newCodes = new Set((Astro.url.searchParams.get('new_codes') ?? '').split(',').filter((c) => /^PR-[A-Z0-9]{6}$/.test(c)));
 const campaigns = [...new Set(prCodes.map((c) => c.campaign))];
-const codeState = (c) => c.order_id ? 'Ordered' : !c.active ? 'Off' : c.ends_at && c.ends_at * 1000 < Date.now() ? 'Expired' : 'Unused';
+const codeState = (c) => c.used_at || c.order_id ? 'Used' : !c.active ? 'Off' : c.ends_at && c.ends_at * 1000 < Date.now() ? 'Expired' : 'Unused';
 const compare = (key) => metrics?.previous ? { current: metrics[key], previous: metrics.previous[key] } : null;
 ---
 <div class="admin-heading">
@@ -76,7 +76,7 @@ const compare = (key) => metrics?.previous ? { current: metrics[key], previous: 
     </table></div>}
   </section>
   <section class="panel" id="pr-codes"><h2>PR order codes</h2>
-    <p class="muted">Each code works once. It makes the whole order free, delivery included, up to the pieces you allow. The creator orders on the website herself, so her name, phone and address arrive with the order, and it goes to Bosta with nothing to collect.</p>
+    <p class="muted">Each code works for one order only, and never again, even if that order is cancelled or refunded. It makes the whole order free, delivery included, up to the pieces you allow. The creator orders on the website herself, so her name, phone and address arrive with the order, and it goes to Bosta with nothing to collect.</p>
     {newCodes.size > 0 && <p class="store-notice" role="status">Created {newCodes.size} {newCodes.size === 1 ? 'code' : 'codes'}: <strong>{[...newCodes].join(', ')}</strong></p>}
     <form method="post" action="/admin/stock-action" class="pr-form">
       <input type="hidden" name="op" value="pr_codes" />
@@ -95,7 +95,7 @@ const compare = (key) => metrics?.previous ? { current: metrics[key], previous: 
         <td>{c.campaign}{c.creator && <><br /><small>{c.creator}</small></>}</td>
         <td><span class="pill">{codeState(c)}</span></td>
         <td>{c.order_id ? <><a href={'/admin/orders?order=' + c.order_id}>{orderNo(c)}</a> · {c.status}<br /><small>{c.name} · {c.phone}<br />{c.address}, {c.city}, {c.shipping_label}<br />{c.items}</small></> : <span class="muted">—</span>}</td>
-        <td>{!c.order_id && <form method="post" action="/admin/stock-action"><input type="hidden" name="op" value="pr_code_active" /><input type="hidden" name="code" value={c.code} /><input type="hidden" name="active" value={c.active ? '0' : '1'} /><button class="button">{c.active ? 'Turn off' : 'Turn on'}</button></form>}</td>
+        <td>{!c.used_at && !c.order_id && <form method="post" action="/admin/stock-action"><input type="hidden" name="op" value="pr_code_active" /><input type="hidden" name="code" value={c.code} /><input type="hidden" name="active" value={c.active ? '0' : '1'} /><button class="button">{c.active ? 'Turn off' : 'Turn on'}</button></form>}</td>
       </tr>)}</tbody>
     </table></div>}
   </section>

@@ -1675,7 +1675,18 @@ test('a PR code makes one order free with free delivery, once, within its piece 
       VALUES ('x', 'x', 'x', 'x', 1, 'a@b.c', 'n', '0100', 'a', 'c', 'cairo', 'Cairo', 'EGP', 0, 0, 0, NULL, 0, 'cod', 'unpaid')`).run(), /shipping changed/);
 
   const page = await (await admin('/admin/marketing')).text();
-  assert.match(page, new RegExp(code + '[\\s\\S]*?Ordered[\\s\\S]*?Creator One · 01007029935'));
+  assert.match(page, new RegExp(code + '[\\s\\S]*?Used[\\s\\S]*?Creator One · 01007029935'));
+
+  // Cancelling the order gives the stock back, but the code stays spent for good.
+  assert.match((await admin('/admin/action', { op: 'order', area: 'orders', id: orderId, operation: 'cancel' })).headers.get('Location'), /saved=1/);
+  assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='pr-v'").first('inventory'), 5);
+  assert.equal(await db.prepare('SELECT active FROM discounts WHERE code=?').bind(code).first('active'), 0);
+  assert.match((await admin('/admin/stock-action', { op: 'pr_code_active', code, active: '1' })).headers.get('Location'), /error=/);
+  await assert.rejects(db.prepare('UPDATE discounts SET active=1 WHERE code=?').bind(code).run(), /PR code already used/);
+  const afterCancel = browser();
+  await afterCancel('/');
+  await afterCancel('/api/cart', { variant: 'pr-v', quantity: 1, action: 'add' });
+  assert.match(await (await afterCancel('/checkout', input(code))).text(), /unavailable for your order/);
   assert.match(page, /@second/);
   const off = await admin('/admin/stock-action', { op: 'pr_code_active', code: codes[1], active: '0' });
   assert.match(off.headers.get('Location'), /saved=1/);

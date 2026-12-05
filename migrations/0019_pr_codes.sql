@@ -5,10 +5,25 @@ CREATE TABLE IF NOT EXISTS pr_codes (
   campaign TEXT NOT NULL,
   creator TEXT NOT NULL DEFAULT '',
   max_items INTEGER NOT NULL DEFAULT 1 CHECK (max_items BETWEEN 1 AND 25),
+  used_at INTEGER,
   created_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
 CREATE INDEX IF NOT EXISTS pr_codes_campaign ON pr_codes(campaign, created_at DESC);
+
+-- A PR code is spent by its first order for good: a later cancellation or refund
+-- gives the use back to ordinary codes, but the PR code stays switched off.
+DROP TRIGGER IF EXISTS spend_pr_code;
+CREATE TRIGGER spend_pr_code AFTER INSERT ON orders WHEN NEW.discount_code IN (SELECT code FROM pr_codes) BEGIN
+  UPDATE pr_codes SET used_at = coalesce(used_at, unixepoch()) WHERE code = NEW.discount_code;
+  UPDATE discounts SET active = 0 WHERE code = NEW.discount_code;
+END;
+
+DROP TRIGGER IF EXISTS keep_pr_code_spent;
+CREATE TRIGGER keep_pr_code_spent BEFORE UPDATE OF active ON discounts
+WHEN NEW.active = 1 AND EXISTS (SELECT 1 FROM pr_codes WHERE code = NEW.code AND used_at IS NOT NULL) BEGIN
+  SELECT RAISE(ABORT, 'PR code already used');
+END;
 
 DROP TRIGGER IF EXISTS validate_order;
 CREATE TRIGGER validate_order BEFORE INSERT ON orders BEGIN
@@ -32,7 +47,7 @@ CREATE TRIGGER validate_order BEFORE INSERT ON orders BEGIN
   ) THEN RAISE(ABORT, 'discount changed') END;
   SELECT CASE WHEN EXISTS (
     SELECT 1 FROM pr_codes WHERE code=NEW.discount_code
-      AND (NEW.total<>0 OR max_items<(SELECT coalesce(sum(quantity),0) FROM cart_offer_items WHERE cart_id=NEW.cart_id))
+      AND (used_at IS NOT NULL OR NEW.total<>0 OR max_items<(SELECT coalesce(sum(quantity),0) FROM cart_offer_items WHERE cart_id=NEW.cart_id))
   ) THEN RAISE(ABORT, 'discount changed') END;
   SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM carts WHERE id=NEW.cart_id AND version=NEW.cart_version)
     OR NOT EXISTS(SELECT 1 FROM cart_offer_items WHERE cart_id=NEW.cart_id)
