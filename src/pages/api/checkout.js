@@ -40,7 +40,7 @@ export async function POST(context) {
     // The durable outbox is committed with the order. Delivery failures never undo an order.
     await deliverOrderNotifications(env, order.id).catch(() => console.error('Order notification remains queued'));
     if (order.payment_method === 'cod') {
-      if (created) { await sendReceipt(env, order, context.url.origin); await sendOrderPurchase(env, order); }
+      if (created) { await sendReceipt(env, order, context.url.origin); if (order.total > 0) await sendOrderPurchase(env, order); }
       // Book the delivery on Bosta straight away, after the customer's page has been answered.
       if (created) {
         const booking = autoSendOrders(env, context.url.origin, order.id).catch(() => console.error('Bosta booking will retry'));
