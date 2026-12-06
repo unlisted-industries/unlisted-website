@@ -1285,7 +1285,7 @@ test('finance stock picker shows each stock with revenue and break-even; marketi
   const pr = await admin('/admin/stock-action', { op: 'pr', creator: '@fixture', gifted_on: '2026-11-20', project_id: project, variant_id: 'v', quantity: '1', paid: 'yes', amount: '250', take_stock: 'on' });
   assert.match(pr.headers.get('Location'), /\/admin\/marketing\?saved=1/);
   assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='v'").first('inventory'), 2);
-  assert.match(await (await admin('/admin/marketing')).text(), /@fixture[\s\S]*LE 250\.00|@fixture[\s\S]*250/);
+  assert.match(await (await admin('/admin/marketing')).text(), /PR campaigns[\s\S]*New PR order/);
 });
 
 test('overview links to conversion details; website duplicate removed; orders carry the Meta Purchase event', async () => {
@@ -1675,7 +1675,8 @@ test('a PR code makes one order free with free delivery, once, within its piece 
       VALUES ('x', 'x', 'x', 'x', 1, 'a@b.c', 'n', '0100', 'a', 'c', 'cairo', 'Cairo', 'EGP', 0, 0, 0, NULL, 0, 'cod', 'unpaid')`).run(), /shipping changed/);
 
   const page = await (await admin('/admin/marketing')).text();
-  assert.match(page, new RegExp(code + '[\\s\\S]*?Used[\\s\\S]*?Creator One · 01007029935'));
+  assert.match(page, /Hijabi girls[\s\S]*?Creator One[\s\S]*?01007029935[\s\S]*?1 × PR sweats · S\/M/);
+  assert.doesNotMatch(page, /PR order codes|Create codes/);
 
   // Cancelling the order gives the stock back, but the code stays spent for good.
   assert.match((await admin('/admin/action', { op: 'order', area: 'orders', id: orderId, operation: 'cancel' })).headers.get('Location'), /saved=1/);
@@ -1687,8 +1688,41 @@ test('a PR code makes one order free with free delivery, once, within its piece 
   await afterCancel('/');
   await afterCancel('/api/cart', { variant: 'pr-v', quantity: 1, action: 'add' });
   assert.match(await (await afterCancel('/checkout', input(code))).text(), /unavailable for your order/);
-  assert.match(page, /@second/);
   const off = await admin('/admin/stock-action', { op: 'pr_code_active', code: codes[1], active: '0' });
   assert.match(off.headers.get('Location'), /saved=1/);
   assert.equal(await db.prepare('SELECT active FROM discounts WHERE code=?').bind(codes[1]).first('active'), 0);
+});
+
+test('the owner creates normal and PR orders by hand, and PR orders are free and listed under their campaign', async () => {
+  admin = browser(); await admin('/admin/session', { action: 'password', password: ownerPassword });
+  await db.prepare("UPDATE variants SET inventory=5 WHERE id='pr-v'").run();
+  assert.match(await (await admin('/admin/orders')).text(), /href="\/admin\/new-order"/);
+  const form = await (await admin('/admin/new-order?pr=1')).text();
+  assert.match(form, /New PR order/);
+  assert.match(form, /PR sweats · S\/M/);
+  assert.equal((await browser()('/admin/order-action', { kind: 'normal' })).status, 401);
+  const customer = { name: 'Walk In', phone: '01144685533', governorate: 'cairo', district: 'fixture-district', street: '51 El Horreya', building: '51', apartment: '2' };
+
+  const normal = await admin('/admin/order-action', { ...customer, kind: 'normal', variant_id: 'pr-v', quantity: '1' });
+  const normalId = /order=([0-9a-f]{32})/.exec(normal.headers.get('Location'))?.[1];
+  assert.ok(normalId, normal.headers.get('Location'));
+  const paid = await db.prepare('SELECT * FROM orders WHERE id=?').bind(normalId).first();
+  assert.equal(paid.payment_method, 'cod');
+  assert.equal(paid.discount, 0);
+  assert.ok(paid.total > 79900);
+  assert.match(paid.email, /\+01144685533@/);
+
+  const gift = await admin('/admin/order-action', { ...customer, name: 'Gift Creator', kind: 'pr', campaign: 'Waleed UGC', variant_id: 'pr-v', quantity: '1' });
+  assert.match(gift.headers.get('Location'), /\/admin\/marketing\?created=pr/);
+  const free = await db.prepare("SELECT * FROM orders WHERE name='Gift Creator'").first();
+  assert.equal(free.total, 0);
+  assert.equal(free.shipping, 0);
+  assert.equal(free.payment_method, 'cod');
+  assert.equal(await db.prepare("SELECT inventory FROM variants WHERE id='pr-v'").first('inventory'), 3);
+  const page = await (await admin('/admin/marketing?created=pr')).text();
+  assert.match(page, /PR order created and sent to Bosta/);
+  assert.match(page, /Waleed UGC[\s\S]*?Gift Creator/);
+
+  const missing = await admin('/admin/order-action', { ...customer, kind: 'pr', campaign: 'x' });
+  assert.match(missing.headers.get('Location'), /new-order\?pr=1.*error=/);
 });

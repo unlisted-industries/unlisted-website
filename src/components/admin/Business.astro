@@ -2,15 +2,13 @@
 import { env } from 'cloudflare:workers';
 import { dashboard } from '../../lib/admin.js';
 import { reportingRange } from '../../lib/reporting.js';
-import { money } from '../../lib/content.js';
+import { displayDate, money } from '../../lib/content.js';
 import Metrics from './Metrics.astro';
 import { rmaConnections } from '../../lib/rma-providers.js';
 import { telegramReady } from '../../lib/order-notifications.js';
 import { emailReady } from '../../lib/auth.js';
 import ReportingPeriod from './ReportingPeriod.astro';
-import { all } from '../../lib/db.js';
-import { prList, stockList } from '../../lib/stocks.js';
-import { prCodeList } from '../../lib/pr-codes.js';
+import { prOrders } from '../../lib/manual-orders.js';
 import { orderNo } from '../../lib/order-number.js';
 const { section, title } = Astro.props;
 const finance = section === 'finance';
@@ -26,14 +24,8 @@ const flows = auto ? [
   ['Paymob card refunds', auto.paymob, 'Refund card payments from Returns & exchanges.', 'Set PAYMOB_RMA_REFUNDS_ENABLED to true in Cloudflare.'],
 ] : [];
 const marketing = section === 'marketing';
-const prRows = marketing ? await prList(env.DB) : [];
-const prStocks = marketing ? await stockList(env.DB) : [];
-const prVariants = marketing ? await all(env.DB.prepare(`SELECT v.id, p.title || ' · ' || v.title AS label FROM variants v JOIN products p ON p.id=v.product_id WHERE v.active=1 AND p.status='active' ORDER BY p.title, v.position`)) : [];
-const today = new Date(Date.now() + 7200000).toISOString().slice(0, 10);
-const prCodes = marketing ? await prCodeList(env.DB) : [];
-const newCodes = new Set((Astro.url.searchParams.get('new_codes') ?? '').split(',').filter((c) => /^PR-[A-Z0-9]{6}$/.test(c)));
-const campaigns = [...new Set(prCodes.map((c) => c.campaign))];
-const codeState = (c) => c.used_at || c.order_id ? 'Used' : !c.active ? 'Off' : c.ends_at && c.ends_at * 1000 < Date.now() ? 'Expired' : 'Unused';
+const prRows = marketing ? await prOrders(env.DB) : [];
+const prCampaigns = [...Map.groupBy(prRows, (r) => r.campaign)];
 const compare = (key) => metrics?.previous ? { current: metrics[key], previous: metrics.previous[key] } : null;
 ---
 <div class="admin-heading">
@@ -55,56 +47,19 @@ const compare = (key) => metrics?.previous ? { current: metrics[key], previous: 
   <section class="panel"><h2>Promotions</h2><p>Create discount codes and review usage in Website.</p>
     <div class="admin-links"><a class="button primary" href="/admin/discounts">Manage discounts</a><a class="button" href="/admin/conversion?days=30">Conversion rate</a></div>
   </section>
-  <section class="panel" id="pr"><h2>PR & UGC gifts</h2>
-    <p class="muted">{prRows.length} gifts · {prRows.reduce((n, r) => n + r.quantity, 0)} pieces · {money(prRows.reduce((n, r) => n + r.amount, 0), true)} paid</p>
-    <form method="post" action="/admin/stock-action" class="pr-form">
-      <input type="hidden" name="op" value="pr" />
-      <label>Creator <input name="creator" maxlength="100" required placeholder="@handle or name" /></label>
-      <label>Date <input name="gifted_on" type="date" value={today} max={today} required /></label>
-      <label>Collection <select name="project_id"><option value="">—</option>{prStocks.map((st) => <option value={st.id}>{st.name}</option>)}</select></label>
-      <label>Product <select name="variant_id" required><option value="">Choose</option>{prVariants.map((v) => <option value={v.id}>{v.label}</option>)}</select></label>
-      <label>Pieces <input name="quantity" type="number" min="1" max="100" value="1" required /></label>
-      <label>Paid? <select name="paid"><option value="no">No, free gift</option><option value="yes">Yes, paid</option></select></label>
-      <label>Amount paid (EGP) <input name="amount" type="number" min="0" step=".01" placeholder="0" /></label>
-      <label class="pr-check"><input type="checkbox" name="take_stock" checked /> Take from website stock</label>
-      <label class="pr-note">Note <input name="note" maxlength="300" placeholder="Optional" /></label>
-      <button class="button primary">Add gift</button>
-    </form>
-    {prRows.length > 0 && <div class="table-wrap"><table>
-      <thead><tr><th>Date</th><th>Creator</th><th>Product</th><th>Collection</th><th>Paid</th></tr></thead>
-      <tbody>{prRows.map((r) => <tr><td>{r.gifted_on}</td><td>{r.creator}{r.note && <><br /><small class="muted">{r.note}</small></>}</td><td>{r.quantity} × {r.product_title}</td><td>{r.stock ?? '—'}</td><td>{r.paid ? money(r.amount, true) : 'Free'}</td></tr>)}</tbody>
-    </table></div>}
-  </section>
-  <section class="panel" id="pr-codes"><h2>PR order codes</h2>
-    <p class="muted">Each code works for one order only, and never again, even if that order is cancelled or refunded. It makes the whole order free, delivery included, up to the pieces you allow. The creator orders on the website herself, so her name, phone and address arrive with the order, and it goes to Bosta with nothing to collect.</p>
-    {newCodes.size > 0 && <p class="store-notice" role="status">Created {newCodes.size} {newCodes.size === 1 ? 'code' : 'codes'}: <strong>{[...newCodes].join(', ')}</strong></p>}
-    <form method="post" action="/admin/stock-action" class="pr-form">
-      <input type="hidden" name="op" value="pr_codes" />
-      <label>Campaign <input name="campaign" maxlength="80" required placeholder="Hijabi girls · December" list="pr-campaigns" /></label>
-      <datalist id="pr-campaigns">{campaigns.map((name) => <option value={name} />)}</datalist>
-      <label>Number of codes <input name="count" type="number" min="1" max="50" value="1" /></label>
-      <label>Pieces per order <input name="max_items" type="number" min="1" max="25" value="1" required /></label>
-      <label>Valid for (days) <input name="valid_days" type="number" min="0" max="365" value="14" /><small class="muted">0 = no end date</small></label>
-      <label class="pr-note">Creators, one per line (optional: one code each) <textarea name="creators" rows="3" maxlength="4000" placeholder={'@karmazeinnn_\n@maryammhabebb'}></textarea></label>
-      <button class="button primary">Create codes</button>
-    </form>
-    {prCodes.length > 0 && <div class="table-wrap"><table>
-      <thead><tr><th>Code</th><th>Campaign / creator</th><th>Status</th><th>Order</th><th></th></tr></thead>
-      <tbody>{prCodes.map((c) => <tr>
-        <td><strong>{c.code}</strong><br /><small class="muted">{c.max_items} {c.max_items === 1 ? 'piece' : 'pieces'}{c.ends_at ? ' · until ' + new Date(c.ends_at * 1000 + 7200000).toISOString().slice(0, 10) : ''}</small></td>
-        <td>{c.campaign}{c.creator && <><br /><small>{c.creator}</small></>}</td>
-        <td><span class="pill">{codeState(c)}</span></td>
-        <td>{c.order_id ? <><a href={'/admin/orders?order=' + c.order_id}>{orderNo(c)}</a> · {c.status}<br /><small>{c.name} · {c.phone}<br />{c.address}, {c.city}, {c.shipping_label}<br />{c.items}</small></> : <span class="muted">—</span>}</td>
-        <td>{!c.used_at && !c.order_id && <form method="post" action="/admin/stock-action"><input type="hidden" name="op" value="pr_code_active" /><input type="hidden" name="code" value={c.code} /><input type="hidden" name="active" value={c.active ? '0' : '1'} /><button class="button">{c.active ? 'Turn off' : 'Turn on'}</button></form>}</td>
-      </tr>)}</tbody>
-    </table></div>}
+  <section class="panel" id="pr"><div class="pr-head"><h2>PR campaigns</h2><a class="button primary" href="/admin/new-order?pr=1">+ New PR order</a></div>
+    <p class="muted">{prRows.length} {prRows.length === 1 ? 'order' : 'orders'} · {prRows.reduce((n, r) => n + r.pieces, 0)} pieces · {money(prRows.reduce((n, r) => n + r.value, 0), true)} in product value. Free, delivery included.</p>
+    {Astro.url.searchParams.get('created') === 'pr' && <p class="store-notice" role="status">PR order created and sent to Bosta.</p>}
+    {prCampaigns.map(([name, rows]) => <div class="table-wrap"><h3>{name} <small class="muted">· {rows.length}</small></h3><table>
+      <thead><tr><th>Order</th><th>Creator</th><th>Items</th><th>Status</th></tr></thead>
+      <tbody>{rows.map((r) => <tr><td><a href={'/admin/orders?order=' + r.id}>{orderNo(r)}</a><br /><small class="muted">{displayDate(r.created_at)}</small></td>
+        <td>{r.name}<br /><small class="muted">{r.phone} · {r.city}</small></td><td>{r.items}</td><td><span class="pill">{r.bosta ? 'Bosta · ' + r.bosta : r.status}</span></td></tr>)}</tbody>
+    </table></div>)}
+    {!prRows.length && <p>No PR orders yet.</p>}
   </section>
   <style>
-    .pr-form textarea { padding: 8px; border: 1px solid #dfe3df; border-radius: 8px; font: inherit; }
-    .pr-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: end; margin-bottom: 16px; }
-    .pr-form label { display: grid; gap: 4px; font-size: 12px; }
-    .pr-form input, .pr-form select { padding: 8px; border: 1px solid #dfe3df; border-radius: 8px; font: inherit; }
-    .pr-form .pr-check { display: flex; gap: 6px; align-items: center; } .pr-form .pr-check input { width: auto; }
+    .pr-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    #pr h3 { margin: 16px 0 6px; font-size: 14px; }
   </style>
 </> : <>
   <section class="panel"><h2>Connections</h2><p class="muted">Live status. Checked each time this page loads.</p>

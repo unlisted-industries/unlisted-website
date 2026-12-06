@@ -1,0 +1,83 @@
+---
+import { env } from 'cloudflare:workers';
+import Admin from '../../layouts/Admin.astro';
+import Notice from '../../components/Notice.astro';
+import { currentUser } from '../../lib/auth.js';
+import { money } from '../../lib/content.js';
+import { manualOrderChoices, maxLines } from '../../lib/manual-orders.js';
+
+const user = await currentUser(env, Astro, 'admin');
+if (!user) return Astro.redirect('/admin/login', 303);
+const pr = Astro.url.searchParams.get('pr') === '1';
+const { products, rates, campaigns } = await manualOrderChoices(env.DB);
+const lines = Array.from({ length: 3 });
+---
+<Admin title={pr ? 'New PR order' : 'New order'} user={user}>
+  <div class="admin-heading"><div><p class="overline">{pr ? 'MARKETING' : 'STORE OPERATIONS'}</p>
+    <h1>{pr ? 'New PR order' : 'New order'}</h1>
+    <a class="quiet-link" href={pr ? '/admin/marketing' : '/admin/orders'}>← Back</a></div></div>
+  <Notice />
+  <form method="post" action="/admin/order-action" class="panel new-order" data-new-order>
+    <div class="kind">
+      <label><input type="radio" name="kind" value="normal" checked={!pr} /> Normal order <small>Bosta collects the total</small></label>
+      <label><input type="radio" name="kind" value="pr" checked={pr} /> PR gift <small>Free · free delivery · nothing to collect</small></label>
+    </div>
+
+    <label data-pr hidden={!pr}>Campaign <input name="campaign" maxlength="80" list="campaigns" placeholder="Hijabi Girls UGC" required={pr} disabled={!pr} /></label>
+    <datalist id="campaigns">{campaigns.map((c) => <option value={c} />)}</datalist>
+
+    <h2>Products</h2>
+    {lines.map((_, i) => <div class="line">
+      <select name="variant_id" required={i === 0}><option value="">{i === 0 ? 'Choose product' : 'Add another (optional)'}</option>
+        {products.map((p) => <option value={p.id}>{p.label} · {money(p.price, true)}{p.inventory !== null ? ' · ' + p.inventory + ' left' : ''}</option>)}</select>
+      <input name="quantity" type="number" min="1" max="25" value="1" aria-label="Quantity" />
+    </div>)}
+    <small class="muted">Up to {maxLines} products.</small>
+
+    <h2>Customer</h2>
+    <div class="grid">
+      <label>Name <input name="name" maxlength="100" required /></label>
+      <label>Phone <input name="phone" type="tel" maxlength="24" required placeholder="01xxxxxxxxx" /></label>
+      <label>Governorate <select name="governorate" required><option value="">Choose</option>{rates.map((r) => <option value={r.code}>{r.label}</option>)}</select></label>
+      <label>Area <select name="district" disabled><option value="">Choose the governorate first</option></select></label>
+      <label data-city hidden>City / area <input name="city" maxlength="100" disabled /></label>
+      <label>Street <input name="street" maxlength="200" required /></label>
+      <label>Building <input name="building" maxlength="60" required /></label>
+      <label>Apartment / floor <input name="apartment" maxlength="40" /></label>
+      <label>Email <input name="email" type="email" maxlength="254" placeholder="Optional" /></label>
+    </div>
+
+    <button class="button primary">Create order and send to Bosta</button>
+  </form>
+  <script>
+    const form = document.querySelector('[data-new-order]');
+    const campaign = form.querySelector('[data-pr]');
+    form.querySelectorAll('input[name="kind"]').forEach((r) => r.addEventListener('change', () => {
+      const on = form.kind.value === 'pr';
+      campaign.hidden = !on; campaign.querySelector('input').disabled = !on; campaign.querySelector('input').required = on;
+    }));
+    const gov = form.governorate, list = form.district, cityBox = form.querySelector('[data-city]');
+    gov.addEventListener('change', async () => {
+      list.replaceChildren(new Option(gov.value ? 'Loading areas…' : 'Choose the governorate first', ''));
+      let areas = [];
+      try { const r = await fetch('/api/areas?governorate=' + encodeURIComponent(gov.value)); if (r.ok) areas = (await r.json()).areas ?? []; } catch {}
+      list.replaceChildren(new Option(areas.length ? 'Choose area' : 'No list for this governorate', ''));
+      for (const a of areas) list.append(new Option(a.district + (a.zone && a.zone !== a.district ? ' — ' + a.zone : '') + (a.district_ar && a.district_ar !== a.district ? ' · ' + a.district_ar : ''), a.id));
+      const has = areas.length > 0;
+      list.disabled = !has; list.required = has;
+      cityBox.hidden = has; form.city.disabled = has; form.city.required = !has && Boolean(gov.value);
+    });
+  </script>
+  <style>
+    .new-order { display: grid; gap: 12px; max-width: 760px; }
+    .new-order h2 { margin: 8px 0 0; font-size: 15px; }
+    .new-order label { display: grid; gap: 4px; font-size: 12px; }
+    .new-order input, .new-order select { padding: 9px; border: 1px solid #dfe3df; border-radius: 8px; font: inherit; }
+    .new-order .kind { display: flex; gap: 12px; flex-wrap: wrap; }
+    .new-order .kind label { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border: 1px solid #dfe3df; border-radius: 10px; font-size: 14px; }
+    .new-order .kind small { color: #6b726b; }
+    .new-order .line { display: grid; grid-template-columns: 1fr 80px; gap: 8px; }
+    .new-order .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+    .new-order [hidden] { display: none; }
+  </style>
+</Admin>
