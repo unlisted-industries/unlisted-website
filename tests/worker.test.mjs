@@ -142,7 +142,7 @@ async function customerCheckout(web, email, method = 'cod', coupon = 'COZY10', q
   assert.equal((await web('/api/cart', { variant: 'v', quantity, action: 'add' })).headers.get('Location'), '/cart');
   if (additionalItem) assert.equal((await web('/api/cart', { variant: additionalItem.variant, quantity: 1, action: 'add' })).headers.get('Location'), '/cart');
   const input = { name: 'Test Buyer', email, phone: '01000000000', address: 'Test address',
-    city: 'Test city', governorate: 'cairo', discount: coupon, payment_method: method };
+    city: 'Test city', governorate: 'cairo', district: 'fixture-district', discount: coupon, payment_method: method };
   const review = await web('/checkout', input);
   assert.equal(review.status, 200);
   const html = await review.text();
@@ -991,7 +991,7 @@ test('optional store credit is issued once, belongs to verified customer and ret
  assert.match((await rmaAction(review.request_id,'complete')).headers.get('Location'),/saved=1/);
  const credit=await db.prepare('SELECT * FROM rma_credit WHERE case_id=?').bind(review.request_id).first();assert.equal(credit.balance,68000);
  await web('/api/cart',{variant:'v',quantity:1,action:'add'});
- const fields={name:'Buyer',email:'rma-credit@example.invalid',phone:'01000000000',address:'Test address',city:'Cairo',governorate:'cairo',discount:credit.code,payment_method:'cod'};
+ const fields={name:'Buyer',email:'rma-credit@example.invalid',phone:'01000000000',address:'Test address',city:'Cairo',governorate:'cairo', district: 'fixture-district',discount:credit.code,payment_method:'cod'};
  const html=await (await web('/checkout',fields)).text(),f=name=>new RegExp('name="'+name+'" value="([^"]*)"').exec(html)?.[1];
  assert.equal(f('quoted_total'),'8000');
  const placed=await web('/api/checkout',{...fields,cart_version:f('cart_version'),checkout_key:f('checkout_key'),quoted_total:f('quoted_total')});assert.match(placed.headers.get('Location'),/^\/orders\//);
@@ -1155,7 +1155,7 @@ test('COZY offers apply at checkout, expire for stale quotes and reserve both se
    db.prepare("INSERT INTO finance_variant_costs(variant_id,unit_cost) VALUES ('h',21000),('s',18000) ON CONFLICT(variant_id) DO UPDATE SET unit_cost=excluded.unit_cost"),
  ]);
  const input = {name:'Offer fixture',email:'offer-fixture@example.invalid',phone:'01000000000',
-   address:'Fixture street',city:'Cairo',governorate:'cairo',discount:'',payment_method:'cod'};
+   address:'Fixture street',city:'Cairo',governorate:'cairo', district: 'fixture-district',discount:'',payment_method:'cod'};
  const addSingle = () => buyer('/api/cart',{action:'add',variant:hoodie});
  const setForm = {action:'add_set',hoodie,sweats,quantity:1};
  const setTerms = async (active) => {
@@ -1223,7 +1223,7 @@ test('pre-order takes a 450 EGP Paymob deposit, lists it for the owner and alert
   assert.match(page, /Ships Sunday, 29 November/);
   const sent = telegram.length, before = intents.length;
   const started = await web('/api/preorder', { product: 'fold-over-test', variant: 'pv', name: 'Pre Buyer', email: 'pre@example.invalid',
-    phone: '01012345678', street: '14 Fouad Street', building: '7', apartment: '3', city: 'Nasr City', governorate: 'cairo', consent: 'on' });
+    phone: '01012345678', street: '14 Fouad Street', building: '7', apartment: '3', city: 'Nasr City', governorate: 'cairo', district: 'fixture-district', consent: 'on' });
   assert.match(started.headers.get('Location'), /^https:\/\/accept\.paymob\.com\/unifiedcheckout\//);
   assert.equal(intents.length, before + 1);
   const intent = intents.at(-1);
@@ -1331,7 +1331,7 @@ test('owner selects orders and sends them to Bosta once, with COD collected', as
   const booking = providerBookings.at(-1);
   assert.match(booking.webhookUrl, /^https:\/\/unlisted\.test\/api\/bosta-webhook\?key=[0-9a-f]{40}$/);
   assert.equal(booking.type, 10); assert.equal(booking.cod, 680); assert.equal(booking.receiver.phone, '01000000000');
-  assert.equal(booking.dropOffAddress.districtName, 'Test city');
+  assert.equal(booking.dropOffAddress.districtId, 'fixture-district'); assert.equal(booking.dropOffAddress.city, 'Cairo');
   assert.match(await (await admin('/admin/orders')).text(), /Bosta · Waiting for confirmation</);
   const order = await db.prepare('SELECT status, tracking FROM orders WHERE id=?').bind(ids[0]).first();
   assert.equal(order.status, 'shipped'); assert.match(order.tracking, /^fixture-track-/);
@@ -1635,7 +1635,7 @@ test('a PR code makes one order free with free delivery, once, within its piece 
   assert.equal((await browser()('/admin/stock-action', { op: 'pr_codes', campaign: 'x' })).status, 401);
 
   const input = (discount, method = 'card') => ({ name: 'Creator One', email: 'creator@example.invalid', phone: '01007029935',
-    address: '50 Tersa', city: 'Alharam', governorate: 'cairo', discount, payment_method: method });
+    address: '50 Tersa', city: 'Alharam', governorate: 'cairo', district: 'fixture-district', discount, payment_method: method });
   const fields = (html) => Object.fromEntries(['cart_version', 'checkout_key', 'quoted_total']
     .map((name) => [name, new RegExp('name="' + name + '" value="([^"]*)"').exec(html)?.[1]]));
 

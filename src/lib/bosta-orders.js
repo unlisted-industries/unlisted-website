@@ -29,7 +29,10 @@ const norm = (v) => String(v || '').toLowerCase().normalize('NFKD').replace(/[ً
 const listOf = (d) => [d?.data?.list, d?.data?.cities, d?.data?.districts, d?.data, d].find(Array.isArray) ?? [];
 const names = (x) => [x?.name, x?.nameAr, x?.districtName, x?.districtOtherName, x?.zoneName, x?.code, x?.alias].filter(Boolean).map(norm);
 // Store governorates that Bosta files under another city.
-const cityAliases = { '6thofoctober': 'giza', 'sheikhzayed': 'giza', 'قاهره': 'cairo', 'جيزه': 'giza', 'اسكندريه': 'alexandria' };
+const cityAliases = { '6thofoctober': 'giza', 'sheikhzayed': 'giza', 'helwan': 'cairo', 'قاهره': 'cairo', 'جيزه': 'giza', 'اسكندريه': 'alexandria' };
+// Spelling-proof key for governorate names (Beni Suef / Bani Suif, Faiyum / Fayoum, Qalyubia / Kalyubia).
+const skel = (v) => norm(v).replace(/q/g, 'k').replace(/(al|el)/g, '').replace(/[aeiouyw]/g, '').replace(/(.)\1+/g, '$1');
+const cityKeys = (v) => { const k = norm(v); return [k, cityAliases[k], skel(v), cityAliases[k] && skel(cityAliases[k])].filter(Boolean); };
 const districtAliases = { masrgedida: 'heliopolis', misrgadida: 'heliopolis', مصرالجديده: 'heliopolis', maadigedida: 'newmaadi', maadigadida: 'newmaadi' };
 
 async function bostaGet(env, path) {
@@ -114,8 +117,14 @@ export async function sendOrdersToBosta(env, form, origin = '') {
     const label = '#' + (o.number ?? o.id.slice(0, 8));
     if (!canSend(o)) { failed.push(label + ': already sent or not ready'); continue; }
     let city, districtId = String(form.get('zone_' + o.id) ?? '').slice(0, 100);
-    try { const found = await areas(o); city = found.city; districtId ||= found.match ?? ''; }
-    catch (e) { failed.push(label + ': ' + e.message); continue; }
+    // The area the customer chose at checkout, from Bosta's own list.
+    const saved = await orderArea(db, o.id);
+    districtId ||= saved?.district_id ?? '';
+    if (saved?.city_id && districtId === saved.district_id) city = { id: saved.city_id, name: saved.city };
+    else {
+      try { const found = await areas(o); city = found.city; districtId ||= found.match ?? ''; }
+      catch (e) { failed.push(label + ': ' + e.message); continue; }
+    }
     if (!city) { failed.push(label + ': Bosta does not know “' + o.shipping_label + '”'); continue; }
     const claim = await db.prepare(`INSERT INTO order_bosta (order_id, state) VALUES (?, 'running')
       ON CONFLICT (order_id) DO NOTHING RETURNING order_id`).bind(o.id).first();
@@ -324,32 +333,80 @@ export async function webhookKey(env) {
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
 }
 
-// Bosta's own area list, kept in the database so areas can be checked without calling Bosta.
-export async function cacheBostaAreas(env, force = false) {
-  if (!bostaReady(env)) return;
-  const db = env.DB;
+// Bosta's own area list, kept in the database so checkout and area fixes need no Bosta call.
+async function ensureAreaCache(db) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS bosta_areas (district_id TEXT PRIMARY KEY, city_id TEXT NOT NULL, city TEXT NOT NULL,
     zone TEXT NOT NULL DEFAULT '', zone_ar TEXT NOT NULL DEFAULT '', district TEXT NOT NULL, district_ar TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL DEFAULT (unixepoch()))`).run();
-  const fresh = await db.prepare('SELECT max(updated_at) AS t FROM bosta_areas').first('t');
-  if (!force && fresh && fresh > Date.now() / 1000 - 7 * 86400) return;
-  // Only the cities the store delivers to, to keep the scheduled job small.
-  const rates = await all(db.prepare('SELECT code, label FROM shipping_rates WHERE active=1'));
-  const wanted = new Set(rates.flatMap((r) => [norm(r.label), norm(r.code)]).flatMap((k) => [k, cityAliases[k]]).filter(Boolean));
-  const cities = listOf(await bostaGet(env, '/cities')).filter((c) => names(c).some((k) => wanted.has(k))).slice(0, 12);
-  for (const c of cities) {
-    const cityId = c._id || c.id;
-    let raw = [];
-    try { raw = listOf(await bostaGet(env, '/cities/' + encodeURIComponent(cityId) + '/districts')); } catch { continue; }
-    const rows = raw.flatMap((z) => Array.isArray(z.districts)
-      ? z.districts.map((x) => [x.districtId || x._id || x.id, cityId, c.name, z.zoneName || '', z.zoneOtherName || z.zoneNameAr || '', x.districtName || x.name, x.districtOtherName || x.nameAr || ''])
-      : [[z.districtId || z._id || z.id, cityId, c.name, z.zoneName || '', '', z.districtName || z.name, z.districtOtherName || z.nameAr || '']])
-      .filter((r) => r[0] && r[5]);
-    for (let i = 0; i < rows.length; i += 50) await db.batch(rows.slice(i, i + 50).map((r) => db.prepare(`INSERT INTO bosta_areas
-      (district_id, city_id, city, zone, zone_ar, district, district_ar) VALUES (?,?,?,?,?,?,?)
-      ON CONFLICT (district_id) DO UPDATE SET city_id=excluded.city_id, city=excluded.city, zone=excluded.zone, zone_ar=excluded.zone_ar,
-      district=excluded.district, district_ar=excluded.district_ar, updated_at=unixepoch()`).bind(...r.map((v) => String(v)))));
+  // Which Bosta city each store governorate belongs to.
+  await db.prepare(`CREATE TABLE IF NOT EXISTS bosta_rate_cities (rate_code TEXT PRIMARY KEY, city_id TEXT NOT NULL, city TEXT NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch()))`).run();
+}
+
+export async function cacheBostaAreas(env, force = false) {
+  if (!bostaReady(env)) return;
+  const db = env.DB;
+  await ensureAreaCache(db);
+  const rates = await all(db.prepare(`SELECT r.code, r.label FROM shipping_rates r LEFT JOIN bosta_rate_cities m ON m.rate_code=r.code
+    WHERE r.active=1 AND (m.rate_code IS NULL OR m.updated_at < unixepoch()-7*86400 OR ?)`).bind(force ? 1 : 0));
+  if (!rates.length) return;
+  // At most one Bosta lookup round every 15 minutes until every governorate has its areas.
+  await ensureAuto(db);
+  const tried = await db.prepare("SELECT value FROM bosta_auto_settings WHERE key='areas_tried'").first('value');
+  if (!force && tried && tried > Date.now() / 1000 - 900) return;
+  await db.prepare("INSERT INTO bosta_auto_settings (key, value) VALUES ('areas_tried', unixepoch()) ON CONFLICT (key) DO UPDATE SET value=excluded.value").run();
+  const cities = listOf(await bostaGet(env, '/cities')).map((c) => ({ id: c._id || c.id, name: c.name,
+    exact: [c.name, c.nameAr, c.alias, c.code].filter(Boolean).map(norm),
+    keys: [c.name, c.nameAr, c.alias, c.code].filter(Boolean).flatMap(cityKeys) }));
+  const done = new Set();
+  // A few cities per run keeps the five-minute job small; the rest follow on the next runs.
+  for (const r of rates) {
+    const keys = [r.label, r.code].flatMap(cityKeys);
+    // An exact name first, then the spelling-proof key.
+    const exact = [r.label, r.code].map(norm).flatMap((k) => [k, cityAliases[k]]).filter(Boolean);
+    const c = cities.find((x) => x.exact.some((k) => exact.includes(k)))
+      ?? cities.find((x) => x.keys.some((k) => keys.includes(k)));
+    if (!c?.id) continue;
+    if (!done.has(c.id)) {
+      if (done.size >= 6) break;
+      let raw = [];
+      try { raw = listOf(await bostaGet(env, '/cities/' + encodeURIComponent(c.id) + '/districts')); } catch { continue; }
+      const rows = raw.flatMap((z) => Array.isArray(z.districts)
+        ? z.districts.map((x) => [x.districtId || x._id || x.id, c.id, c.name, z.zoneName || '', z.zoneOtherName || z.zoneNameAr || '', x.districtName || x.name, x.districtOtherName || x.nameAr || ''])
+        : [[z.districtId || z._id || z.id, c.id, c.name, z.zoneName || '', '', z.districtName || z.name, z.districtOtherName || z.nameAr || '']])
+        .filter((row) => row[0] && row[5]);
+      if (!rows.length) continue;
+      for (let i = 0; i < rows.length; i += 50) await db.batch(rows.slice(i, i + 50).map((row) => db.prepare(`INSERT INTO bosta_areas
+        (district_id, city_id, city, zone, zone_ar, district, district_ar) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT (district_id) DO UPDATE SET city_id=excluded.city_id, city=excluded.city, zone=excluded.zone, zone_ar=excluded.zone_ar,
+        district=excluded.district, district_ar=excluded.district_ar, updated_at=unixepoch()`).bind(...row.map((v) => String(v)))));
+      done.add(c.id);
+    }
+    await db.prepare(`INSERT INTO bosta_rate_cities (rate_code, city_id, city) VALUES (?,?,?)
+      ON CONFLICT (rate_code) DO UPDATE SET city_id=excluded.city_id, city=excluded.city, updated_at=unixepoch()`).bind(r.code, String(c.id), c.name).run();
   }
+}
+
+// Checkout: Bosta's areas for one store governorate (empty when Bosta has no list for it yet).
+export async function checkoutAreas(db, rateCode) {
+  try {
+    await ensureAreaCache(db);
+    return await all(db.prepare(`SELECT a.district_id AS id, a.district, a.district_ar, a.zone FROM bosta_rate_cities m
+      JOIN bosta_areas a ON a.city_id=m.city_id WHERE m.rate_code=? ORDER BY a.zone, a.district`).bind(String(rateCode ?? '')));
+  } catch { return []; }
+}
+export const areaLabel = (a) => a.district + (a.zone && a.zone !== a.district ? ' — ' + a.zone : '');
+
+// The Bosta area each website order was placed with.
+export async function ensureOrderAreas(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS order_bosta_areas (order_id TEXT PRIMARY KEY, district_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()))`).run();
+}
+async function orderArea(db, orderId) {
+  try {
+    return await db.prepare(`SELECT o.district_id, a.city_id, a.city FROM order_bosta_areas o
+      LEFT JOIN bosta_areas a ON a.district_id=o.district_id WHERE o.order_id=?`).bind(orderId).first();
+  } catch { return null; }
 }
 
 async function ensureAreaFixes(db) {
