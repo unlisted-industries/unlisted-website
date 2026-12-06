@@ -31,10 +31,14 @@ export const onRequest = defineMiddleware(async (context, next) => {
     const basePolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://accept.paymob.com https://eg.checkout.paymob.com; object-src 'none'";
     // Permit the exact Meta bootstrap in Store.astro and Meta's pixel endpoints.
     // Admin and API responses retain the original policy.
+    // fbevents.js sends larger events by posting a form into a hidden facebook.com iframe,
+    // so the store must allow that frame and form target or those events never reach Meta.
     const pixelPolicy = basePolicy
-      .replace("script-src 'self'", "script-src 'self' 'sha256-G6uOwpDhgoTFOMFdBFngowNcVZ+dWt9eXGhlZN5lggo=' https://connect.facebook.net")
-      .replace("img-src 'self' data:", "img-src 'self' data: https://www.facebook.com")
-      + "; connect-src 'self' https://www.facebook.com https://connect.facebook.net";
+      .replace("script-src 'self'", "script-src 'self' 'sha256-G6uOwpDhgoTFOMFdBFngowNcVZ+dWt9eXGhlZN5lggo=' https://connect.facebook.net https://static.cloudflareinsights.com")
+      .replace("img-src 'self' data:", "img-src 'self' data: https://www.facebook.com https://connect.facebook.net")
+      .replace("form-action 'self'", "form-action 'self' https://www.facebook.com")
+      + "; frame-src https://www.facebook.com"
+      + "; connect-src 'self' https://www.facebook.com https://connect.facebook.net https://cloudflareinsights.com";
     headers.set('Content-Security-Policy', /^\/(?:admin|api)(?:\/|$)/.test(url.pathname) ? basePolicy : pixelPolicy);
   }
   if (protectedPaths.test(url.pathname)) headers.set('Cache-Control', 'private, no-store');
