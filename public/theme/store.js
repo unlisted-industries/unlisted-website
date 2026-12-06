@@ -129,9 +129,12 @@ if (drawer && drawerOverlay) {
     const inDrawer = drawer.contains(form);
     if (!['add', 'add_set'].includes(action) && !inDrawer) return; // Buy now and cart-page edits keep their normal flow.
     event.preventDefault();
+    // Read the form before disabling the button: a disabled submitter is left out of FormData,
+    // which drops action=add_set and makes the set fail with "Check the variant field."
+    const body = new FormData(form, submitter);
     if (submitter) submitter.disabled = true;
     try {
-      const response = await fetch('/api/cart', { method: 'POST', body: new FormData(form, submitter), credentials: 'same-origin' });
+      const response = await fetch('/api/cart', { method: 'POST', body, credentials: 'same-origin' });
       if (response.url.includes('error=')) { location.href = response.url; return; }
       await loadDrawer();
       setDrawer(true);
