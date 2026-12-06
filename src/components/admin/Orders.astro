@@ -90,6 +90,7 @@ const actions = order ? [
     <h1>{history ? 'Order ' + history.order_number : order ? 'Order ' + orderNo(order) : customerEmail ?? label}</h1>
     {(id || customerEmail) && <a class="quiet-link" href={base}>← Back to {section}</a>}
   </div>
+  {section === 'orders' && !id && !customerEmail && <a class="button primary" href="/admin/new-order">+ New order</a>}
 </div>
 {health && <details class="panel" open={!!hookToken}><summary><strong>Bosta sync</strong> · {health.parcels.some(p=>p.error) ? 'Needs attention' : !health.state.last_ok ? 'Awaiting first sync' : Date.now()/1000-health.state.last_ok>900 ? 'Delayed' : 'Running'} · Last successful check {cairoDateTime(health.state.last_ok)?.replace('T',' ') || 'pending'} Cairo</summary>
   <p>Background check every five minutes. Latest webhook: {cairoDateTime(health.state.last_hook)?.replace('T',' ') || 'none received'}.</p>
