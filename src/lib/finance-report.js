@@ -6,6 +6,7 @@ import { ensureFinance,journal } from './finance.js';
 import { reportingRange } from './reporting.js';
 import { decimalMoney,scenario } from './finance-math.js';
 import { makeToken } from './db.js';
+import { ensurePrCodes } from './pr-codes.js';
 const all=async(db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const dayOf=seconds=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Africa/Cairo'}).format(new Date(seconds*1000));
 const sum=a=>a.reduce((x,y)=>x+y,0);
@@ -21,6 +22,8 @@ export async function snapshotCosts(db) {
 }
 export async function financeReport(db,url) {
  await ensureBostaOrders(db);await ensureRma(db);await ensureOperations(db);await snapshotCosts(db);
+ // Free PR-code orders are marketing: their pieces are a PR cost, not revenue or cost of sales.
+ await ensurePrCodes(db);const prOrderIds=new Set((await all(db,'SELECT o.id FROM orders o JOIN pr_codes c ON c.code=o.discount_code')).map(r=>r.id));
  const reportUrl=new URL(url);if(!reportUrl.searchParams.has('days')&&!reportUrl.searchParams.has('start'))reportUrl.searchParams.set('days','all');
  const range=reportingRange(reportUrl);
  const [journals,balances,variants,drops,products,orders,items,returns,history,historyDetails,historicalCosts,attribution,links,prGifts,batches,notifications,settings,meta,audit,imports]=await Promise.all([
@@ -57,6 +60,7 @@ export async function financeReport(db,url) {
   if(order.status!=='delivered')continue;
   const saleDay=dayOf(order.delivered_at||order.updated_at);
   if(!order.delivered_at)warnings.add('Some delivery dates use the recorded order update time because original delivery timestamps are unavailable.');
+  if(prOrderIds.has(order.id)){for(const i of rows){if(i.unit_cost==null)missingCosts.push({source:'website',order_id:order.id,variant_key:i.variant_id,label:i.product_title+' / '+i.variant_title+' (PR)',quantity:i.quantity,day:saleDay});else add('pr',i.unit_cost*i.quantity,saleDay,{product:i.product_id,drop:i.drop_id});}continue;}
   add('revenue',order.total,saleDay,{campaign,source:'website',order:order.id,units:sum(rows.map(i=>i.quantity)),product:null});
   for(const i of rows) {
    const share=order.subtotal>0?(i.price*i.quantity)/order.subtotal:0;

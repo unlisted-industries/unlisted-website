@@ -10,6 +10,10 @@ import { areaLabel, checkoutAreas, ensureOrderAreas } from './bosta-orders.js';
 
 export const holdSeconds = 30 * 60;
 export const acceptedOrder = "(status <> 'cancelled' AND (payment_method = 'cod' OR payment_status IN ('paid','refunded')))";
+// A free order placed with a one-time PR code. It is marketing, not a sale, so sales reports leave it out
+// and show it under PR instead. `t` is the orders table alias with its dot (e.g. 'o.'). Call ensurePrCodes first.
+export const prOrder = (t = '') => `(${t}discount_code IS NOT NULL AND ${t}discount_code IN (SELECT code FROM pr_codes))`;
+export const saleOrder = (t = '') => `(${acceptedOrder} AND NOT ${prOrder(t)})`;
 
 export function checkoutReady(env, settings) {
   return env.CHECKOUT_ENABLED === 'true' && Boolean(settings.checkout_enabled);

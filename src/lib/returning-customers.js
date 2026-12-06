@@ -1,13 +1,15 @@
 import { all } from './db.js';
-import { acceptedOrder } from './checkout.js';
+import { saleOrder } from './checkout.js';
+import { ensurePrCodes } from './pr-codes.js';
 import { ensureShopifyImport } from './shopify-import.js';
 
 // Returning customers across website orders and the imported Shopify history.
 // A customer is one email address; cancelled and Shopify test orders are left out.
 export async function returningCustomers(db) {
   await ensureShopifyImport(db);
+  await ensurePrCodes(db);
   const [site, shopify] = await Promise.all([
-    all(db.prepare(`SELECT lower(trim(email)) AS email, name, created_at FROM orders WHERE ${acceptedOrder}`)),
+    all(db.prepare(`SELECT lower(trim(email)) AS email, name, created_at FROM orders WHERE ${saleOrder()}`)),
     all(db.prepare(`SELECT lower(trim(o.email)) AS email, o.created_at, d.data FROM shopify_orders o
       LEFT JOIN shopify_order_details d ON d.source_id=o.source_id WHERE o.cancelled_at IS NULL`)),
   ]);

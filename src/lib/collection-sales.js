@@ -1,4 +1,5 @@
-import { acceptedOrder } from './checkout.js';
+import { saleOrder } from './checkout.js';
+import { ensurePrCodes } from './pr-codes.js';
 import { statements } from './db.js';
 
 export const collections = [
@@ -13,6 +14,7 @@ function readJson(value, fallback) {
 }
 
 export async function collectionSales(db) {
+  await ensurePrCodes(db);
   const [variants, historical, website] = await statements(db, [
     ['SELECT id, product_id FROM variants'],
     [`SELECT o.source_id, o.line_items, d.data FROM shopify_orders o
@@ -20,7 +22,7 @@ export async function collectionSales(db) {
       WHERE o.currency='EGP' AND o.cancelled_at IS NULL AND lower(o.payment) NOT IN ('voided','expired')
       AND NOT EXISTS (SELECT 1 FROM finance_order_links l WHERE l.shopify_source_id=o.source_id)`],
     [`SELECT o.id, o.subtotal, o.discount, i.variant_id, i.quantity, i.price
-      FROM order_items i JOIN orders o ON o.id=i.order_id WHERE ${acceptedOrder}
+      FROM order_items i JOIN orders o ON o.id=i.order_id WHERE ${saleOrder('o.')}
       ORDER BY o.id,i.variant_id`],
   ]);
   const variantProducts = new Map(variants.results.map(v => [v.id, v.product_id]));
@@ -66,6 +68,7 @@ export async function collectionSales(db) {
 // Every sale as a dated point, for the overview chart. value = product value after discounts
 // (same basis as "Sales by collection"); total = full order amount incl. shipping (once per order).
 export async function salesPoints(db) {
+  await ensurePrCodes(db);
   const [variants, historical, website] = await statements(db, [
     ['SELECT id, product_id FROM variants'],
     [`SELECT o.source_id, o.created_at, o.amount, o.line_items, d.data FROM shopify_orders o
@@ -73,7 +76,7 @@ export async function salesPoints(db) {
       WHERE o.currency='EGP' AND o.cancelled_at IS NULL AND lower(o.payment) NOT IN ('voided','expired')
       AND NOT EXISTS (SELECT 1 FROM finance_order_links l WHERE l.shopify_source_id=o.source_id)`],
     [`SELECT o.id, o.created_at, o.total, o.subtotal, o.discount, i.variant_id, i.quantity, i.price
-      FROM order_items i JOIN orders o ON o.id=i.order_id WHERE ${acceptedOrder}
+      FROM order_items i JOIN orders o ON o.id=i.order_id WHERE ${saleOrder('o.')}
       ORDER BY o.id,i.variant_id`],
   ]);
   const variantProducts = new Map(variants.results.map(v => [v.id, v.product_id]));
