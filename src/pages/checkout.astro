@@ -5,7 +5,8 @@ import Notice from '../components/Notice.astro';
 import { getSettings } from '../lib/catalog.js';
 import { cartId, getCart } from '../lib/cart.js';
 import { currentUser } from '../lib/auth.js';
-import { checkoutInput, checkoutReady, quote, shippingRates } from '../lib/checkout.js';
+import { checkoutInput, checkoutReady, quote, shippingRates, withArea } from '../lib/checkout.js';
+import { checkoutAreas } from '../lib/bosta-orders.js';
 import { formData, StoreError } from '../lib/http.js';
 import { cardReady, walletReady } from '../lib/paymob.js';
 import { makeToken } from '../lib/db.js';
@@ -26,6 +27,7 @@ if (Astro.request.method === 'POST' && enabled) {
   try {
     const form = await formData(Astro.request);
     input = checkoutInput(form);
+    input = await withArea(env.DB, input);
     if (id && cart.items.length) await env.DB.prepare('INSERT INTO checkout_drafts (cart_id,data,expires_at) VALUES (?,?,unixepoch()+1800) ON CONFLICT(cart_id) DO UPDATE SET data=excluded.data,expires_at=excluded.expires_at').bind(id,JSON.stringify(input)).run();
     if (!(input.method === 'cod' && settings.cod_enabled || input.method === 'card' && card || input.method === 'wallet' && wallet)) {
       throw new StoreError('Select an available payment method.');
@@ -38,6 +40,9 @@ if (Astro.request.method === 'POST' && enabled) {
 const ready = Boolean(enabled && cart.items.length);
 const flatRate = rates.length && rates.every((rate) => rate.amount === rates[0].amount) ? rates[0].amount : null;
 const savedStreet = input?.street ?? input?.address ?? profile?.address;
+const chosenRate = input?.governorate ?? profile?.governorate ?? '';
+const areaList = chosenRate ? await checkoutAreas(env.DB, chosenRate) : [];
+const areaZones = [...new Set(areaList.map((a) => a.zone))];
 const addressFields = (value) => ({ street: value.street ?? '', building: value.building ?? '', apartment: value.apartment ?? '' });
 ---
 <Store title="Checkout" noIndex>
@@ -64,14 +69,14 @@ const addressFields = (value) => ({ street: value.street ?? '', building: value.
         <p>{review.gift ? 'Gift order · free delivery · nothing to pay' : input.method === 'cod' ? 'Cash on Delivery' : input.method === 'wallet' ? 'Wallet · secure Paymob checkout' : 'Card · secure Paymob checkout'}</p>
         <form method="post" action="/api/checkout">
           {Object.entries({ name: input.name, email: input.email, phone: input.phone, address: input.address,
-            city: input.city, governorate: input.governorate, discount: input.coupon, payment_method: input.method,
+            city: input.city, district: input.district, governorate: input.governorate, discount: input.coupon, payment_method: input.method,
             checkout_key: makeToken(), cart_version: review.version, quoted_total: review.total }).map(([key, value]) =>
               <input type="hidden" name={key} value={value} />)}
           <button class="btn" type="submit">{review.gift || input.method === 'cod' ? 'PLACE ORDER' : 'CONTINUE TO SECURE PAYMENT'}</button>
         </form>
         <p><a href="/cart">Edit cart</a></p>
         <form method="post" action="/checkout" class="form">
-          {Object.entries({name:input.name,email:input.email,phone:input.phone,address:input.address,city:input.city,
+          {Object.entries({name:input.name,email:input.email,phone:input.phone,address:input.address,city:input.city,district:input.district,
             governorate:input.governorate,discount:input.coupon,payment_method:input.method,edit:'1',...(input.street ? addressFields(input) : {})}).map(([key,value]) => <input type="hidden" name={key} value={value} />)}
           <button class="btn" type="submit">EDIT DELIVERY OR PAYMENT DETAILS</button>
         </form>
@@ -87,15 +92,48 @@ const addressFields = (value) => ({ street: value.street ?? '', building: value.
             <label>Building name / no. <input name="building" autocomplete="address-line2" required maxlength="60" inputmode="text" value={input?.building} /></label>
             <label>Apartment no. <input name="apartment" maxlength="40" required value={input?.apartment} /></label>
           </div>
-          <div class="checkout-row">
-            <label>City / area <input name="city" autocomplete="address-level2" required maxlength="100" placeholder="e.g. Nasr City" value={input?.city ?? profile?.city} /></label>
+          <div class="checkout-row" data-area-picker>
             <label>Governorate
               <select name="governorate" autocomplete="address-level1" required>
                 <option value="">Choose</option>
-                {rates.map((rate) => <option value={rate.code} selected={(input?.governorate ?? profile?.governorate) === rate.code}>{rate.label}{flatRate === null && ' · ' + money(rate.amount, true)}</option>)}
+                {rates.map((rate) => <option value={rate.code} selected={chosenRate === rate.code}>{rate.label}{flatRate === null && ' · ' + money(rate.amount, true)}</option>)}
               </select>
             </label>
+            <label data-area-list hidden={!areaList.length}>Area
+              <select name="district" required={areaList.length > 0} disabled={!areaList.length}>
+                <option value="">{chosenRate ? 'Choose your area' : 'Choose the governorate first'}</option>
+                {areaZones.map((zone) => <optgroup label={zone || 'Areas'}>{areaList.filter((a) => a.zone === zone).map((a) =>
+                  <option value={a.id} selected={input?.district === a.id}>{a.district}{a.district_ar && a.district_ar !== a.district ? ' · ' + a.district_ar : ''}</option>)}</optgroup>)}
+              </select>
+            </label>
+            <label data-area-text hidden={areaList.length > 0}>City / area <input name="city" autocomplete="address-level2" required={!areaList.length} disabled={areaList.length > 0} maxlength="100" placeholder="e.g. Nasr City" value={input?.district ? '' : input?.city ?? profile?.city} /></label>
           </div>
+          <script>
+            // Load Bosta's areas for the chosen governorate, so every order reaches Bosta with a valid area.
+            const picker = document.querySelector('[data-area-picker]');
+            const gov = picker?.querySelector('select[name="governorate"]');
+            const listLabel = picker?.querySelector('[data-area-list]');
+            const list = listLabel?.querySelector('select');
+            const textLabel = picker?.querySelector('[data-area-text]');
+            const text = textLabel?.querySelector('input');
+            const show = (hasList) => {
+              listLabel.hidden = !hasList; list.disabled = !hasList; list.required = hasList;
+              textLabel.hidden = hasList; text.disabled = hasList; text.required = !hasList;
+            };
+            gov?.addEventListener('change', async () => {
+              list.replaceChildren(new Option(gov.value ? 'Loading areas…' : 'Choose the governorate first', ''));
+              if (!gov.value) return show(true);
+              let areas = [];
+              try { const r = await fetch('/api/areas?governorate=' + encodeURIComponent(gov.value)); if (r.ok) areas = (await r.json()).areas ?? []; } catch {}
+              list.replaceChildren(new Option('Choose your area', ''));
+              const groups = new Map();
+              for (const a of areas) {
+                if (!groups.has(a.zone)) { const g = document.createElement('optgroup'); g.label = a.zone || 'Areas'; groups.set(a.zone, g); list.append(g); }
+                groups.get(a.zone).append(new Option(a.district + (a.district_ar && a.district_ar !== a.district ? ' · ' + a.district_ar : ''), a.id));
+              }
+              show(areas.length > 0);
+            });
+          </script>
           {flatRate !== null && <p class="checkout-shipping">Standard delivery · {money(flatRate, true)} · all governorates</p>}
           <label>{cart.hasOffer ? 'Store credit code' : 'Discount code'} <input name="discount" maxlength="32" value={input?.coupon} /></label>
           {cart.hasOffer && <p>COZY offers can’t be combined with other discounts.</p>}

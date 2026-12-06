@@ -6,6 +6,7 @@ import { emailValue, StoreError, textValue } from './http.js';
 import { money } from './content.js';
 import { ensureOffers } from './offer-schema.js';
 import { prCode } from './pr-codes.js';
+import { areaLabel, checkoutAreas, ensureOrderAreas } from './bosta-orders.js';
 
 export const holdSeconds = 30 * 60;
 export const acceptedOrder = "(status <> 'cancelled' AND (payment_method = 'cod' OR payment_status IN ('paid','refunded')))";
@@ -44,11 +45,25 @@ export function checkoutInput(form) {
     phone,
     address,
     ...parts,
-    city: textValue(form, 'city', 100),
+    city: textValue(form, 'city', 100, !form.has('district')),
+    district: textValue(form, 'district', 40, false),
     governorate: textValue(form, 'governorate', 80),
     coupon: discountCode(textValue(form, 'discount', 32, false)),
     method: textValue(form, 'payment_method', 12),
   };
+}
+
+// Bosta needs a district from its own list. When Bosta has a list for the governorate,
+// the customer must pick from it and the order keeps Bosta's district ID.
+export async function withArea(db, input) {
+  const areas = await checkoutAreas(db, input.governorate);
+  if (!areas.length) {
+    if (!input.city) throw new StoreError('Enter your city or area.');
+    return { ...input, district: '' };
+  }
+  const area = areas.find((a) => a.id === input.district);
+  if (!area) throw new StoreError('Choose your area from the list.');
+  return { ...input, city: areaLabel(area) };
 }
 
 export async function shippingRates(db) {
@@ -100,6 +115,8 @@ export async function placeOrder(db, { id, key, input, expected, user, visitor }
   }
   const previous = await previousOrder();
   if (previous) return { order: previous, created: false };
+  input = await withArea(db, input);
+  if (input.district) await ensureOrderAreas(db);
 
   let totals;
   try {
@@ -136,6 +153,7 @@ export async function placeOrder(db, { id, key, input, expected, user, visitor }
       ['DELETE FROM cart_cozy_sets WHERE cart_id=?',id],
       ['INSERT INTO order_payment_choices (order_id, method) VALUES (?, ?)', orderId, card ? input.method : 'cod'],
       ['INSERT INTO order_notifications (order_id) VALUES (?)', orderId],
+      ...(input.district ? [['INSERT INTO order_bosta_areas (order_id, district_id) VALUES (?, ?)', orderId, input.district]] : []),
       ['DELETE FROM checkout_drafts WHERE cart_id = ?', id],
       ['DELETE FROM cart_items WHERE cart_id = ?', id],
       ['UPDATE carts SET version = version + 1, updated_at = unixepoch() WHERE id = ?', id],
