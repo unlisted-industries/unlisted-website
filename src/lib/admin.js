@@ -1,5 +1,6 @@
 import { all, isToken, makeToken, statements, unixNow } from './db.js';
-import { discountCode, acceptedOrder } from './checkout.js';
+import { discountCode, acceptedOrder, prOrder, saleOrder } from './checkout.js';
+import { ensurePrCodes } from './pr-codes.js';
 import { safeHtml, safeLink, parseCairoDateTime } from './content.js';
 import { checked, priceValue, quantityValue, slugValue, StoreError, textValue } from './http.js';
 import { cardReady } from './paymob.js';
@@ -302,15 +303,16 @@ export const adminActions = {
 
 export async function dashboard(db, period) {
   await ensureRma(db);
+  await ensurePrCodes(db);
   const range = typeof period === 'object' ? period : reportingRange(new URL('https://unlisted.invalid/?days=' + (period ?? 30)));
   const queries = (window) => [
     [`SELECT count(*) AS sales, coalesce(sum(total), 0) AS gross,
       coalesce(sum(CASE WHEN payment_status = 'paid' THEN total - (SELECT coalesce(sum(refund_amount), 0)
         FROM order_returns WHERE order_id = orders.id AND state = 'completed') + (SELECT coalesce(sum(l.amount),0) FROM rma_ledger l JOIN rma_cases r ON r.id=l.case_id WHERE r.source_key='website:'||orders.id AND l.kind IN('refund','exchange')) ELSE 0 END), 0) AS revenue
-      FROM orders WHERE created_at >= ? AND created_at < ? AND ${acceptedOrder}`, window.start, window.end],
+      FROM orders WHERE created_at >= ? AND created_at < ? AND ${saleOrder()}`, window.start, window.end],
     ['SELECT count(DISTINCT visitor_id) AS visitors FROM visits WHERE day >= ? AND day < ?', window.startDate, window.untilDate],
     [`SELECT count(DISTINCT o.visitor_id) AS converted FROM orders o
-      WHERE o.created_at >= ? AND o.created_at < ? AND ${acceptedOrder} AND EXISTS (
+      WHERE o.created_at >= ? AND o.created_at < ? AND ${saleOrder('o.')} AND EXISTS (
         SELECT 1 FROM visits v WHERE v.visitor_id = o.visitor_id AND v.day = o.visitor_day AND v.day >= ? AND v.day < ?
       )`, window.start, window.end, window.startDate, window.untilDate],
   ];
@@ -318,13 +320,14 @@ export async function dashboard(db, period) {
     ...queries(range.current),
     [`SELECT i.product_title AS title, sum(i.quantity) AS units, sum(i.quantity * i.price) AS gross
       FROM order_items i JOIN orders o ON o.id = i.order_id
-      WHERE o.created_at >= ? AND o.created_at < ? AND ${acceptedOrder} GROUP BY i.product_title ORDER BY units DESC, gross DESC LIMIT 8`, range.current.start, range.current.end],
+      WHERE o.created_at >= ? AND o.created_at < ? AND ${saleOrder('o.')} GROUP BY i.product_title ORDER BY units DESC, gross DESC LIMIT 8`, range.current.start, range.current.end],
     ...queries(range.previous ?? range.current),
     [`SELECT count(*) AS count FROM variants v JOIN products p ON p.id = v.product_id
       WHERE p.status = 'active' AND p.preorder = 0 AND v.active = 1 AND v.published_available = 1 AND v.inventory IS NULL`],
     ["SELECT count(*) AS count FROM payment_events WHERE state = 'late'"],
     ["SELECT count(*) AS count FROM orders WHERE status = 'new' AND (payment_method = 'cod' OR payment_status = 'paid')"],
     ["SELECT (SELECT count(*) FROM order_returns WHERE state='requested')+(SELECT count(*) FROM rma_cases WHERE state='requested') AS count"],
+    [`SELECT count(*) AS count FROM orders WHERE created_at >= ? AND created_at < ? AND ${acceptedOrder} AND ${prOrder()}`, range.current.start, range.current.end],
   ]);
   const history = (await db.prepare(`SELECT o.*,d.data FROM shopify_orders o LEFT JOIN shopify_order_details d ON d.source_id=o.source_id WHERE o.currency='EGP' AND NOT EXISTS(SELECT 1 FROM finance_order_links l WHERE l.shopify_source_id=o.source_id)`).all()).results;
   const historical = (w) => {
@@ -347,6 +350,6 @@ export async function dashboard(db, period) {
       ...results[4].results[0], visitors: results[5].results[0].visitors, converted: results[6].results[0].converted,
     } : null,
     unknownStock: results[7].results[0].count, latePayments: results[8].results[0].count,
-    newOrders: results[9].results[0].count, newReturns: results[10].results[0].count,
+    newOrders: results[9].results[0].count, newReturns: results[10].results[0].count, prOrders: results[11].results[0].count,
   };
 }

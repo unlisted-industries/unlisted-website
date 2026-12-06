@@ -22,7 +22,8 @@ const activity = await liveVisitors(env.DB, settings.analytics_enabled).catch(()
 const conversion = metrics.visitors ? (100 * metrics.converted / metrics.visitors).toFixed(1) + '%' : '—';
 const compare = (key) => metrics.previous ? { current: metrics[key], previous: metrics.previous[key] } : null;
 const cards = [
-  ['Sales', metrics.sales, 'Accepted orders', compare('sales')],
+  ['Sales', metrics.sales, 'Accepted orders, excluding PR', compare('sales')],
+  ['PR orders', metrics.prOrders, 'Free orders from PR codes', null],
   ['Paid revenue', money(metrics.revenue, true), 'Collected, excluding recorded refunds', compare('revenue')],
   ['Visitors', metrics.visitors, 'Unique browser visits', compare('visitors')],
   ['Conversion', conversion, 'Visitors who placed an accepted order', metrics.previous ? {

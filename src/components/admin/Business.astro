@@ -46,7 +46,8 @@ const compare = (key) => metrics?.previous ? { current: metrics[key], previous: 
   <Metrics cards={[
     ['Paid revenue', money(metrics.revenue, true), 'Collected, excluding recorded refunds', compare('revenue')],
     ['Gross order value', money(metrics.gross, true), 'Accepted order totals after discounts, including shipping', compare('gross')],
-    ['Accepted orders', metrics.sales, 'Cash on delivery and accepted card orders', compare('sales')],
+    ['Accepted orders', metrics.sales, 'Cash on delivery and accepted card orders, excluding PR', compare('sales')],
+    ['PR orders', metrics.prOrders, 'Free orders from PR codes', null],
   ]} />
   <section class="panel"><h2>Order payments</h2><p>Review payment status and recorded refunds for individual orders.</p>
     <a class="button" href="/admin/orders">View orders</a>
