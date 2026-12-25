@@ -15,7 +15,8 @@ export async function expireOldData(db) {
     ['DELETE FROM sessions WHERE digest IN (SELECT digest FROM sessions WHERE expires_at <= unixepoch() LIMIT 500)'],
     ['DELETE FROM rate_limits WHERE key IN (SELECT key FROM rate_limits WHERE expires_at <= unixepoch() LIMIT 1000)'],
     ['DELETE FROM carts WHERE id IN (SELECT id FROM carts WHERE updated_at < unixepoch() - 2592000 LIMIT 100)'],
-    ["DELETE FROM visits WHERE (day, visitor_id) IN (SELECT day, visitor_id FROM visits WHERE day < date('now', '-365 days') LIMIT 1000)"],
+    // Match by rowid: a (day, visitor_id) match reads the whole table on every five-minute run.
+    ["DELETE FROM visits WHERE rowid IN (SELECT rowid FROM visits WHERE day < date('now', '-365 days') LIMIT 1000)"],
     ['DELETE FROM visitor_activity WHERE visitor_id IN (SELECT visitor_id FROM visitor_activity WHERE last_seen_at < unixepoch() - 86400 LIMIT 1000)'],
   ]);
 }
