@@ -33,7 +33,15 @@ export function money(amount, compact = false) {
   return 'LE ' + (amount / 100).toLocaleString('en-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+// Photos shipped in public/media-seed are served as static files, which do not count as Worker requests.
+export const bundledMedia = new Set([
+  'cozy-fold-grey-1-v2', 'cozy-fold-grey-2-v2', 'cozy-fold-grey-3-v2', 'cozy-fold-grey-4-v2',
+  'cozy-straight-grey-1-v2', 'cozy-straight-grey-2-v2', 'cozy-straight-grey-3-v2',
+  'cozy-straight-grey-1-v3', 'cozy-straight-grey-2-v3', 'cozy-straight-grey-3-v3',
+].map((name) => 'upload/' + name + '.webp'));
+
 export function mediaUrl(key) {
+  if (bundledMedia.has(key)) return '/media-seed/' + key;
   return key ? '/media/' + key.split('/').map(encodeURIComponent).join('/') : null;
 }
 

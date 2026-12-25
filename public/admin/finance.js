@@ -40,4 +40,4 @@ async function checkNotifications(){
  if(!('Notification'in window)||Notification.permission!=='granted')return;
  try{const response=await fetch('/admin/finance-notifications.json',{cache:'no-store'});if(!response.ok)return;const data=await response.json();for(const item of data.items){if(item.id===notificationSeen)break;new Notification('UNLISTED · '+item.title,{body:item.message,icon:'/admin/icon-192.png',tag:item.id});}if(data.items[0]){notificationSeen=data.items[0].id;sessionStorage.setItem('unlisted-finance-notification',notificationSeen);}}catch{}
 }
-if('Notification'in window&&Notification.permission==='granted'){checkNotifications();setInterval(checkNotifications,60000);}
+if('Notification'in window&&Notification.permission==='granted'){checkNotifications();setInterval(checkNotifications,300000);}

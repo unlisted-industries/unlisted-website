@@ -18,7 +18,7 @@ async function readMedia({ request, params }) {
   if (!object) object = await seedMedia(request, key);
   if (!object) return new Response(null, { status: 404 });
   const headers = new Headers({
-    'Cache-Control': key.startsWith('upload/') ? 'public, max-age=31536000, immutable' : 'public, max-age=86400',
+    'Cache-Control': key.startsWith('upload/') ? 'public, max-age=31536000, immutable' : 'public, max-age=2592000',
     'Content-Type': object.httpMetadata?.contentType ?? 'application/octet-stream',
     'Accept-Ranges': 'bytes',
     ETag: object.httpEtag,

@@ -9,7 +9,8 @@ const storefrontPaths = /^\/(?:$|offers$|products\/|collections\/|pages\/)/;
 
 export const onRequest = defineMiddleware(async (context, next) => {
   const { request, url } = context;
-  await ensureWorkspace(env.DB);
+  // Photos and videos come from R2 and never need the database.
+  if (!url.pathname.startsWith('/media/')) await ensureWorkspace(env.DB);
   if (request.method === 'GET' && storefrontPaths.test(url.pathname)) {
     try {
       context.locals.visitor = await recordVisitor(context, env);

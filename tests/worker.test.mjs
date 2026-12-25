@@ -422,9 +422,9 @@ test('storefront search, size chart and COZY matching item follow the supplied t
   assert.match(product, /COMPLETE THE LOOK/);
   assert.equal((await web('/api/cart', { action: 'add', variant: 's' })).headers.get('Location'), '/cart');
   const lone = await (await web('/cart')).text();
-  assert.match(lone, /COMPLETE THE FIT · SAVE 201 EGP/);
-  assert.match(lone, /<del>600 EGP<\/del> <strong[^>]*>399 EGP<\/strong>/);
-  assert.match(await (await web('/cart-drawer')).text(), /COMPLETE THE FIT · SAVE 201 EGP[\s\S]*value="upgrade_set"/);
+  assert.match(lone, /COMPLETE THE FIT · SAVE 270 EGP/);
+  assert.match(lone, /<del>600 EGP<\/del> <strong[^>]*>330 EGP<\/strong>/);
+  assert.match(await (await web('/cart-drawer')).text(), /COMPLETE THE FIT · SAVE 270 EGP[\s\S]*value="upgrade_set"/);
   const upsell = await web('/api/cart', { action: 'add', variant: 'h', return_product: 'cozy-straight-leg-sweats-grey' });
   assert.equal(upsell.headers.get('Location'), sweats);
   assert.doesNotMatch(await (await web('/cart')).text(), /COMPLETE THE LOOK/);
@@ -433,8 +433,36 @@ test('storefront search, size chart and COZY matching item follow the supplied t
   assert.equal((await web('/api/cart', { action: 'upgrade_set', single: 's', variant: 'h' })).headers.get('Location'), '/cart');
   const upgraded = await (await web('/cart')).text();
   assert.match(upgraded, /COZY FULL SET/);
-  assert.match(upgraded, /store-subtotal-price">(?:<del[^>]*>[^<]*<\/del>)?<strong>LE 949\.00<\/strong>/);
+  assert.match(upgraded, /store-subtotal-price">(?:<del[^>]*>[^<]*<\/del>)?<strong>LE 880\.00<\/strong>/);
   assert.doesNotMatch(upgraded, /COMPLETE THE FIT/);
+});
+
+test('the winter offer lowers each price once and shows the rounded-up badge', async () => {
+  const offer = unstable_splitSqlQuery(await readFile('migrations/0021_winter_offer.sql', 'utf8'));
+  const apply = () => db.batch(offer.map((sql) => db.prepare(sql)));
+  const price = (id) => db.prepare('SELECT price, compare_at FROM variants WHERE id=?').bind(id).first();
+  await db.batch([
+    db.prepare("INSERT INTO products (id, handle, title, status) VALUES ('fold', 'cozy-fold-over-waist-sweatpants-grey', 'COZY FOLD-OVER', 'active')"),
+    db.prepare("INSERT INTO media (key, content_type, original_name) VALUES ('upload/offer-hoodie.webp', 'image/webp', 'Hoodie')"),
+    db.prepare("INSERT INTO product_images (product_id, media_key, alt, position) VALUES ('hoodie', 'upload/offer-hoodie.webp', 'Hoodie', 0)"),
+    db.prepare("INSERT INTO variants (id, product_id, title, price, compare_at, inventory) VALUES ('f', 'fold', 'M', 79900, 120000, 2)"),
+    db.prepare("UPDATE variants SET price=59900 WHERE id='h'"), db.prepare("UPDATE variants SET price=54900 WHERE id='s'"),
+    db.prepare("DELETE FROM applied_offers"),
+  ]);
+  await apply();
+  assert.deepEqual(await price('f'), { price: 59900, compare_at: 120000 });
+  assert.deepEqual(await price('h'), { price: 44000, compare_at: 59900 });
+  assert.deepEqual(await price('s'), { price: 44000, compare_at: 54900 });
+  const page = await (await browser()('/products/cozy-hoodie-grey')).text();
+  assert.match(page, /data-offer-discount[^>]*>30% OFF</);
+  assert.match(page, /LE 599\.00<\/del>[\s\S]*?LE 440\.00/);
+  // Running it again must not undo a price the owner changed afterwards.
+  await db.prepare("UPDATE variants SET price=50000 WHERE id='h'").run();
+  await apply();
+  assert.equal((await price('h')).price, 50000);
+  await db.batch([db.prepare("DELETE FROM variants WHERE id='f'"), db.prepare("DELETE FROM products WHERE id='fold'"),
+    db.prepare("DELETE FROM product_images WHERE media_key='upload/offer-hoodie.webp'"), db.prepare("DELETE FROM media WHERE key='upload/offer-hoodie.webp'"),
+    db.prepare("UPDATE variants SET price=60000, compare_at=NULL WHERE id='h'"), db.prepare("UPDATE variants SET price=55000, compare_at=NULL WHERE id='s'")]);
 });
 
 test('delivered orders support private returns, safe exchange stock, and verified refund balances', async () => {
