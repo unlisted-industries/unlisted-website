@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { blackFridayActive, offerPrice, saleStartsAt, saleEndsAt, hoodieHandle, sweatsHandle, setPrice, setUpgrade } from '../src/lib/offers.js';
+import { access, readFile } from 'node:fs/promises';
+import { blackFridayActive, offerPrice, saleStartsAt, saleEndsAt, hoodieHandle, sweatsHandle, setPrice, setUpgrade, offerDiscountLabel } from '../src/lib/offers.js';
+import { bundledMedia } from '../src/lib/content.js';
 
 test('the offer uses one fixed 48-hour Cairo window across both storefront and database', async () => {
   assert.equal(new Date(saleStartsAt).toISOString(),'2026-11-26T22:00:00.000Z');
@@ -15,16 +16,25 @@ test('the offer uses one fixed 48-hour Cairo window across both storefront and d
   const migration = await readFile(new URL('../migrations/0015_cozy_offers.sql',import.meta.url),'utf8');
   const [terms] = migration.match(/CREATE VIEW IF NOT EXISTS cozy_offer_terms AS[\s\S]+?;/);
   assert.deepEqual([...terms.matchAll(/unixepoch\('([^']+)'\)/g)].map(match=>Date.parse(match[1])),[saleStartsAt,saleEndsAt]);
-  const priced = await readFile(new URL('../migrations/0018_cozy_set_949.sql',import.meta.url),'utf8');
+  const priced = await readFile(new URL('../migrations/0021_winter_offer.sql',import.meta.url),'utf8');
   const [current] = priced.match(/CREATE VIEW cozy_offer_terms AS[\s\S]+$/);
   assert.deepEqual([...current.matchAll(/unixepoch\('([^']+)'\)/g)].map(match=>Date.parse(match[1])),[saleStartsAt,saleEndsAt]);
   assert.equal(Number(current.match(/(\d+) AS sale_price/)[1]),44900);
   assert.equal([...current.matchAll(/(\d+) AS (?:hoodie|sweats)_set_price/g)].reduce((sum,match)=>sum+Number(match[1]),0),setPrice);
 });
 
-test('a lone hoodie or sweatpants offers the matching piece at the set price', () => {
-  assert.equal(setPrice,94900);
-  assert.deepEqual(setUpgrade({quantity:1,price:60000,regular_price:60000},55000),{addPrice:34900,save:20100});
-  assert.deepEqual(setUpgrade({quantity:1,price:55000,regular_price:55000},60000),{addPrice:39900,save:20100});
-  assert.equal(setUpgrade({quantity:2,price:60000,regular_price:60000},55000),null);
+test('the set matches the two single prices, so the matching piece is a plain add', () => {
+  assert.equal(setPrice,88000);
+  assert.equal(setUpgrade({quantity:1,price:44000,regular_price:44000},44000),null);
+});
+
+test('discount badges round up to the next 5%', () => {
+  assert.equal(offerDiscountLabel(120000,79900),'35% OFF');
+  assert.equal(offerDiscountLabel(120000,59900),'55% OFF');
+  assert.equal(offerDiscountLabel(59900,44000),'30% OFF');
+  assert.equal(offerDiscountLabel(54900,44000),'20% OFF');
+});
+
+test('every photo served as a static file ships with the site', async () => {
+  for (const key of bundledMedia) await access(new URL('../public/media-seed/'+key,import.meta.url));
 });

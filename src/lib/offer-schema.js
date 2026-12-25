@@ -1,5 +1,5 @@
 import migration from '../../migrations/0015_cozy_offers.sql?raw';
-import setPriceMigration from '../../migrations/0018_cozy_set_949.sql?raw';
+import setPriceMigration from '../../migrations/0021_winter_offer.sql?raw';
 import { setPrice } from './offers.js';
 import { splitFinanceSql } from './finance-schema.js';
 import { ensureRma } from './rma.js';

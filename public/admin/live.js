@@ -129,7 +129,7 @@
         show({ ...state, available: false });
         status('Reconnecting', false);updated.textContent = 'Last update unavailable · retrying';
       }
-      timer = setTimeout(refresh, 15000);
+      timer = setTimeout(refresh, 60000);
     }
     show(state);
     new ResizeObserver(resize).observe(canvas);

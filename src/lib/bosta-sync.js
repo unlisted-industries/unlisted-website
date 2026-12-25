@@ -103,8 +103,8 @@ async function refresh(env, tracking) {
         .bind(w.cycleId,tracking,w.deposited,w.collected,w.fees,w.net,w.transferRef,w.transferRef?w.transferredAt:null));
     }
     writes.push(db.prepare(`UPDATE bosta_sync_parcels SET checked=unixepoch(),due=CASE WHEN revision=? THEN unixepoch()+? ELSE 0 END,
-      lease=0,error='',attempts=0,status=?,reference=? WHERE tracking=?`)
-      .bind(claim.revision,w.transferRef ? 86400 : 240,d.status,String(raw.businessReference ?? ''),tracking));
+      lease=0,error='',attempts=0,status=?,reference=? WHERE tracking=?`) // Bosta's webhook reports changes at once; this is the half-hour fallback.
+      .bind(claim.revision,w.transferRef ? 86400 : 1800,d.status,String(raw.businessReference ?? ''),tracking));
     await db.batch(writes);
     return 'ok';
   } catch(e) {
